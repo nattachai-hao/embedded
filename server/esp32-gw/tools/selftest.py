@@ -9,6 +9,8 @@ viewer over real WebSockets and checks every rule task 02 owns:
   * correct token -> cmd forwarded (token stripped) -> board ack -> viewer
   * missing / wrong token -> cmd dropped, log line, no forward
   * malformed fan cmd -> ack ok:false error "bad fan cmd", no forward
+  * {"op":"ota"} -> forwarded like a fan cmd, token stripped; dropped without it
+  * board "arduino" subprotocol accepted without a per-connect warning
   * board1 telemetry with missing fields -> ack "bad b1 fields", no relay
   * board1 telemetry with all fields -> relayed to board2 behind a src tag
   * board2 disconnect -> viewers get board2:false
@@ -118,7 +120,7 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         else:
             bad("viewer starts with both boards offline", json.dumps(status))
 
-        board2 = await session.ws_connect(f"{WS}/ws/board2")
+        board2 = await session.ws_connect(f"{WS}/ws/board2", protocols=["arduino"])
         await board2.send_str(json.dumps({"type": "hello", "board": "board2", "fw": "2.0.0"}))
         status = await expect(viewer, lambda m: m.get("type") == "status" and m.get("fw") == "2.0.0",
                               "viewer sees board2 online with its fw")
@@ -177,11 +179,33 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         else:
             bad("out-of-range speed is a bad fan cmd", json.dumps(err))
 
+        # --- ota check: same token gate, no payload to shape-check ------------
+        await viewer.send_str(json.dumps({"type": "cmd", "op": "ota", "token": TOKEN}))
+        ota = await expect(board2, lambda m: m.get("op") == "ota", "ota cmd forwarded to board2")
+        if ota.get("type") == "cmd" and ota.get("op") == "ota" and "token" not in ota:
+            ok("ota cmd forwarded with op intact and token stripped", json.dumps(ota))
+        else:
+            bad("ota cmd forwarded with op intact and token stripped", json.dumps(ota))
+
+        await board2.send_str(json.dumps({"type": "ack", "op": "ota", "ok": True}))
+        ota_ack = await expect(viewer, lambda m: m.get("op") == "ota", "ota ack reaches the viewer")
+        if ota_ack.get("ok") is True:
+            ok("ota ack ok:true relayed")
+        else:
+            bad("ota ack ok:true relayed", json.dumps(ota_ack))
+
+        await viewer.send_str(json.dumps({"type": "cmd", "op": "ota"}))
+        await expect_silence(board2, "ota cmd without token is dropped", seconds=0.9)
+
         # --- board1 relay ----------------------------------------------------
         board1 = await session.ws_connect(f"{WS}/ws/board1")
         await board1.send_str(json.dumps({"type": "hello", "board": "board1", "fw": "1.0.0"}))
-        await expect(viewer, lambda m: m.get("type") == "status" and m.get("board1") is True,
-                     "viewer sees board1 online")
+        status = await expect(viewer, lambda m: m.get("type") == "status" and m.get("board1") is True
+                              and m.get("fw1") == "1.0.0", "viewer sees board1 online")
+        if status.get("fw1") == "1.0.0":
+            ok("board1 hello fw reaches the viewer status as fw1")
+        else:
+            bad("board1 hello fw reaches the viewer status as fw1", json.dumps(status))
 
         await board1.send_str(json.dumps({"type": "telemetry", "temperature": 30.0}))
         err = await expect(board1, lambda m: m.get("type") == "ack", "board1 bad payload ack")
@@ -226,6 +250,13 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         ok("forwarded cmd logged")
     else:
         bad("forwarded cmd logged", "log line not found")
+
+    # aiohttp warns per connect when the client's only subprotocol is unknown;
+    # accepting "arduino" must silence it (it reads as an error on stage).
+    if "overlap server-known" in log_text:
+        bad("no subprotocol warning on board connect", "warning present")
+    else:
+        ok("no subprotocol warning on board connect")
 
     if "Traceback" in log_text:
         bad("no traceback in server log", "see log")

@@ -3,7 +3,7 @@
 One public surface, reachable only through the Cloudflare tunnel:
   GET  /            viewer page
   GET  /health      liveness for compose/audit
-  WS   /ws/viewer   browsers: telemetry down, fan cmds up (token required)
+  WS   /ws/viewer   browsers: telemetry down, fan + ota cmds up (token required)
   WS   /ws/board2   the hub: telemetry up, cmds down
   WS   /ws/board1   the sender: telemetry relayed to /ws/board2
 
@@ -21,11 +21,17 @@ from typing import Optional
 
 from aiohttp import WSMsgType, web
 
+from notify import AlertState, NotifyEvent, WebhookNotifier
+
 HERE = pathlib.Path(__file__).resolve().parent
 VIEWER_FILE = HERE / "viewer.html"
 
 BOARD_IDS = ("board1", "board2")
 B1_FIELDS = ("temperature", "humidity", "pir", "lux")
+# The arduinoWebSockets client always offers this subprotocol. Accepting it here
+# echoes it back and stops aiohttp logging "protocols don't overlap" per connect,
+# which reads as an error burst on stage. No behaviour depends on it.
+BOARD_PROTOCOLS = ("arduino",)
 # "turbo" is not a mode every firmware has; the gateway only checks shape and
 # lets the board decide, so an old build answers ack ok:false "bad fan cmd".
 FAN_MODES = {"auto", "manual", "ai", "turbo"}
@@ -36,14 +42,14 @@ viewers: set[web.WebSocketResponse] = set()
 last_telemetry: Optional[str] = None
 last_telemetry_at = 0.0
 GATEWAY_TOKEN = ""
+alerts = AlertState()
+notifier: Optional[WebhookNotifier] = None
 
 log = logging.getLogger("esp32-gw")
 
 
 def fan_cmd_problem(msg: dict) -> str:
     """Shape check only; returns a reason string when the cmd is unusable."""
-    if msg.get("op") != "fan":
-        return "op is not fan"
     mode = msg.get("mode")
     speed = msg.get("speed")
     if mode is None and speed is None:
@@ -56,16 +62,36 @@ def fan_cmd_problem(msg: dict) -> str:
     return ""
 
 
+def cmd_problem(msg: dict) -> str:
+    """Route a cmd by op: fan cmds are shape-checked, an ota check needs no payload."""
+    op = msg.get("op")
+    if op == "fan":
+        return fan_cmd_problem(msg)
+    if op == "ota":
+        return ""
+    return f"unknown op {op!r}"
+
+
 def json_text(obj: dict) -> str:
     return json.dumps(obj, separators=(",", ":"))
 
 
+def send_alerts(events: list[NotifyEvent]) -> None:
+    """Hand detected transitions to the notifier; a no-op when unconfigured."""
+    for ev in events:
+        if notifier is not None:
+            notifier.emit(ev)
+
+
 def status_payload() -> dict:
+    # fw1/fw2 are last-seen values from each board's hello; the viewer only
+    # renders the one whose board flag is true, so a stale cache never shows live.
     return {
         "type": "status",
         "board1": boards["board1"] is not None,
         "board2": boards["board2"] is not None,
         "fw": board_fw.get("board2", ""),
+        "fw1": board_fw.get("board1", ""),
     }
 
 
@@ -109,10 +135,8 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
     if board_id not in BOARD_IDS:
         raise web.HTTPNotFound()
 
-    ws = web.WebSocketResponse(heartbeat=30)
+    ws = web.WebSocketResponse(heartbeat=30, protocols=BOARD_PROTOCOLS)
     await ws.prepare(request)
-
-    # One slot per board id: a second connection replaces the first.
     boards[board_id] = ws
     peer = request.headers.get("CF-Connecting-IP", request.remote)
     log.info("%s connected from %s", board_id, peer)
@@ -136,6 +160,7 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
                 board_fw[board_id] = str(payload.get("fw", ""))
                 log.info("%s hello fw=%s", board_id, board_fw[board_id] or "?")
                 await broadcast(json_text(status_payload()))
+                send_alerts(alerts.on_hello(board_id, board_fw[board_id]))
                 continue
 
             if kind == "telemetry":
@@ -143,6 +168,7 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
                     last_telemetry = msg.data
                     last_telemetry_at = asyncio.get_running_loop().time()
                     await broadcast(msg.data)
+                    send_alerts(alerts.update(payload))
                     continue
 
                 missing = [f for f in B1_FIELDS if f not in payload]
@@ -164,10 +190,15 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
                 # Same ack the on-site dashboard would produce; the viewer logs it.
                 await broadcast(msg.data)
     finally:
+        # A newer connection for this board id wins; the replaced socket must
+        # not announce an offline that is not true.
+        replaced = boards[board_id] is not None and boards[board_id] is not ws
         if boards[board_id] is ws:
             boards[board_id] = None
         log.info("%s disconnected", board_id)
         await broadcast(json_text(status_payload()))
+        if not replaced:
+            send_alerts(alerts.on_disconnect(board_id))
 
     return ws
 
@@ -201,11 +232,12 @@ async def ws_viewer(request: web.Request) -> web.WebSocketResponse:
                             peer, "missing" if not token else "wrong")
                 continue
 
-            problem = fan_cmd_problem(payload)
+            problem = cmd_problem(payload)
             if problem:
                 log.warning("cmd rejected from %s: %s", peer, problem)
                 await ws.send_str(json_text({
-                    "type": "ack", "op": "fan", "ok": False, "error": "bad fan cmd",
+                    "type": "ack", "op": str(payload.get("op", "")), "ok": False,
+                    "error": "bad fan cmd" if payload.get("op") == "fan" else "bad cmd",
                 }))
                 continue
 
@@ -225,12 +257,18 @@ async def ws_viewer(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
+async def close_notifier(app: web.Application) -> None:
+    if notifier is not None:
+        notifier.close()
+
+
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/ws/viewer", ws_viewer)
     app.router.add_get("/ws/{board}", ws_board)
+    app.on_cleanup.append(close_notifier)
     return app
 
 
@@ -247,7 +285,7 @@ def load_dotenv(path: pathlib.Path) -> None:
 
 
 def main() -> None:
-    global GATEWAY_TOKEN
+    global GATEWAY_TOKEN, notifier
     load_dotenv(HERE.parent / ".env")
     logging.basicConfig(
         level=os.environ.get("GW_LOG_LEVEL", "INFO").upper(),
@@ -256,6 +294,10 @@ def main() -> None:
     GATEWAY_TOKEN = os.environ.get("GW_TOKEN", "").strip()
     if not GATEWAY_TOKEN:
         raise SystemExit("GW_TOKEN is empty: set it in the .env next to compose.yaml")
+
+    # Unset webhook = notifications are a no-op, so an existing install keeps
+    # working. The URL is a secret: WebhookNotifier never logs it.
+    notifier = WebhookNotifier(os.environ.get("GW_DISCORD_WEBHOOK", ""))
 
     host = os.environ.get("GW_BIND", "0.0.0.0")
     port = int(os.environ.get("GW_PORT", "8091"))

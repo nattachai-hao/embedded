@@ -22,12 +22,14 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 | Path | Purpose |
 |---|---|
 | `app/main.py` | the whole relay (aiohttp): viewer, health, both board sockets |
-| `app/viewer.html` | single-page ops dashboard; TURBO + firmware row are capability-flagged |
+| `app/notify.py` | Discord alerts: `AlertState` (transition detection) + `WebhookNotifier` (queue, dedupe, retry). Stdlib only |
+| `app/viewer.html` | single-page ops dashboard; TURBO is capability-flagged, one firmware badge per board |
 | `app/Dockerfile` | `python:3.12-alpine` + aiohttp, uid 1000, read-only-compatible |
 | `compose.yaml` | loopback publish, healthcheck, log caps, env from `.env` |
 | `.env` | `GW_TOKEN` (0600, never committed/copied into docs) |
 | `.env.example` | shape of `.env` |
-| `tools/selftest.py` | protocol test, spawns the app locally (21 checks) |
+| `tools/selftest.py` | protocol test, spawns the app locally (22 checks) |
+| `tools/test_notify.py` | offline Discord test: fake endpoint, no aiohttp, no boards |
 | `tools/smoke.py` | same contract against an already-running gateway (local or tunnel) |
 | `tools/fake_board2.py` | bench board: hello + 1 s telemetry, applies fan cmds, acks |
 | `tools/viewer_dom_test.js` | jsdom check of the viewer's render + feature detection |
@@ -54,8 +56,9 @@ GW_TOKEN=… .venv/bin/python tools/smoke.py  # against a running instance/tunne
 
 `tools/viewer_dom_test.js` needs `jsdom` once (`npm i jsdom@25` in a scratch
 dir), then `node tools/viewer_dom_test.js`; it drives the page with a fake
-WebSocket and checks firmware row, TURBO show/hide across `caps`, offline
-banner, AI badge, and the exact cmds each button sends.
+WebSocket and checks the two firmware badges (live, offline, board1 without
+`fw`), TURBO show/hide across `caps`, offline banner, AI badge, and the exact
+cmds each button sends.
 
 Bench loop with a fake board (no hardware):
 
@@ -64,6 +67,53 @@ Bench loop with a fake board (no hardware):
 .venv/bin/python tools/fake_board2.py --url ws://127.0.0.1:8091/ws/board2 \
     --fw 2.1.0 --caps turbo        # shows the TURBO button in the viewer
 ```
+
+## Notifications (Discord)
+
+The gateway owns alerting; firmware is unchanged. Set one env var in `.env`
+(next to `compose.yaml`) and restart:
+
+```sh
+GW_DISCORD_WEBHOOK=https://discord.com/api/webhooks/<id>/<token>
+```
+
+The URL is a bearer secret: anyone holding it can post to that channel. It
+lives only in `.env` (0600, git-ignored); `.env.example` shows a commented
+placeholder. It is never written to a log line — `notify.py` logs only the
+event kind and an HTTP status code.
+
+Unset, notifications are a no-op: the notifier is created disabled, no thread
+starts, and every existing behaviour is unchanged.
+
+What triggers a message (all read from Board 2's telemetry, so nothing changes
+on the boards):
+
+| Trigger | Message |
+|---|---|
+| `pir` goes 0 → 1 | `Motion detected (Board 1 PIR)` |
+| `fanMode` changes | `Fan mode: manual` |
+| `fanPercent` crosses 0 (up or down) | `Fan on (65%)` / `Fan off` |
+| `aiDecision` changes | `AI decision: on` |
+| Board 1 goes from online to offline, or its socket closes | `Board 1 offline` / `board1 disconnected` |
+| A board's `hello` reports a new `fw` (never the first hello after boot) | `board2 firmware now 2.1.0` |
+| A board socket closes | `board2 disconnected` |
+
+The first telemetry frame only sets a baseline, so restarting the gateway does
+not re-announce the current fan mode. Each kind has a 10 s minimum interval
+(`DEFAULT_MIN_INTERVAL_S`), so a flapping sensor cannot spam the channel. A 5xx
+or 429 response is retried twice with backoff; a 4xx is logged and dropped.
+
+Test it with no boards, no aiohttp and no tunnel — a fake Discord endpoint is
+started on an ephemeral local port:
+
+```sh
+python3 tools/test_notify.py
+```
+
+Deploy note: `compose.yaml` must forward the variable into the container
+(`- GW_DISCORD_WEBHOOK=${GW_DISCORD_WEBHOOK:-}`) and `app/Dockerfile` must
+`COPY notify.py` — both are outside this change and still need the one-line
+edit before a webhook can work in the container.
 
 ## Deploy (home server)
 
@@ -106,9 +156,11 @@ gateway is loopback-only — the correct fail-closed state.
 board → gw   {"type":"hello","board":"board2","fw":"2.0.0"}
 board → gw   {"type":"telemetry", …same fields as /api/data, plus fw (+caps)}
 gw → board   {"type":"cmd","op":"fan","mode":"auto"|"manual"}   / {"…","speed":0-100}
+gw → board   {"type":"cmd","op":"ota"}          (viewer "Check for update"; no payload)
 board → gw   {"type":"ack","op":"fan","ok":true}
 board → gw   {"type":"ack","op":"fan","ok":false,"error":"bad fan cmd"}
-gw → viewer  {"type":"status","board1":bool,"board2":bool,"fw":"…"}
+board → gw   {"type":"ack","op":"ota","ok":true}
+gw → viewer  {"type":"status","board1":bool,"board2":bool,"fw":"…","fw1":"…"}
 board1 → gw  {"type":"telemetry","temperature":…,"humidity":…,"pir":…,"lux":…}
 gw → board2  {"type":"board1","src":"board1", …the same fields}
 ```
@@ -118,15 +170,25 @@ Rules the code enforces:
 - Viewing is open; every `cmd` needs `token` == `GW_TOKEN` (`hmac.compare_digest`).
   Missing/wrong token: dropped with a log line, no reply, no forward.
 - The token is stripped before a cmd reaches a board.
-- Shape errors are exactly `bad fan cmd` (unknown op/mode, speed not int 0–100,
-  no mode and no speed) and `bad b1 fields` (board1 telemetry missing any of
+- Shape errors are exactly `bad fan cmd` (unknown mode, speed not int 0–100,
+  no mode and no speed), `bad cmd` (op that is neither `fan` nor `ota`) and
+  `bad b1 fields` (board1 telemetry missing any of
   temperature/humidity/pir/lux). The board can also answer `bad fan cmd` itself
   when a mode exists in the protocol but not in that firmware build (turbo/ai).
 - Mode shape is `auto|manual|ai|turbo`, but the gateway does not judge
   capability — the board does, so a stale turbo cmd on 2.0.0 gets
   `ack ok:false "bad fan cmd"` from the board, never a silent success.
+- `{"op":"ota"}` carries no payload: the gateway only relays it, the board
+  decides whether a check may run and acks `ok:true` as soon as it has queued
+  one. A build older than 2026-12-04 ignores the op and sends no ack at all,
+  which the viewer surfaces as "no ack after 4 s".
+- The `arduino` WebSocket subprotocol is accepted, so aiohttp stops logging
+  "protocols don't overlap" on every board connect.
 - One socket per board id; a second connection replaces the first.
 - A viewer on connect gets the current status plus the last telemetry snapshot.
+- `status.fw` is Board 2's last `hello` fw and `status.fw1` is Board 1's. The
+  gateway keeps them as a last-seen cache; the viewer renders one only while
+  that board's flag is true, so an offline board shows `—`, never a stale fw.
 - "Board offline" is the viewer's 15 s no-telemetry rule, plus an immediate
   status frame when the board socket closes.
 

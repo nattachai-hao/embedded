@@ -86,6 +86,18 @@
   button.active { border-color: var(--accent); background: #23395c; }
   #turboBtn { border-color: var(--warn); color: var(--warn); font-weight: 700; }
   #turboBtn.active { background: #3a2a0b; }
+  #otaBtn {
+    font: inherit;
+    font-size: 13px;
+    padding: 3px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--panel2);
+    color: var(--text);
+    cursor: pointer;
+  }
+  #otaBtn:hover:not(:disabled) { background: #23395c; }
+  #otaBtn:disabled { opacity: .45; cursor: not-allowed; border-color: var(--line); }
   input[type="range"] { flex: 1 1 220px; accent-color: var(--accent); }
   input[type="password"], input[type="text"] {
     font: inherit;
@@ -126,7 +138,9 @@
   <span class="pill"><span id="gwDot" class="dot"></span><span id="gwText">gateway…</span></span>
   <span class="pill"><span id="boardDot" class="dot"></span><span id="boardText">Board 2 …</span></span>
   <span class="pill"><span id="b1Dot" class="dot"></span><span id="b1Text">Board 1 …</span></span>
-  <span class="pill">fw <strong id="fwRow">?</strong></span>
+  <span class="pill">fw2 <strong id="fw2Row">—</strong></span>
+  <span class="pill">fw1 <strong id="fw1Row">—</strong></span>
+  <button id="otaBtn" disabled>Check for update</button>
   <span class="pill"><span id="aiDot" class="dot"></span><span id="aiText">AI —</span></span>
 </header>
 
@@ -184,6 +198,7 @@ let lastTelemetryAt = 0;
 let lastCaps = "";
 let lastMode = "";
 let pendingSince = 0;
+let board2Online = false;
 
 function logLine(text) {
   const el = $("log");
@@ -195,6 +210,11 @@ function logLine(text) {
 function setDot(id, state) {
   const el = $(id);
   el.className = "dot" + (state ? " " + state : "");
+}
+
+// One firmware badge per board: "—" means unknown or that board is offline.
+function setFw(board, value) {
+  $(board === 2 ? "fw2Row" : "fw1Row").textContent = value || "—";
 }
 
 function fmt(v, digits, unit) {
@@ -213,16 +233,27 @@ function setTokenState() {
   return saved;
 }
 
-function sendCmd(body) {
+function sendCmd(body, op) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     logLine("not connected to gateway");
     return;
   }
   const token = localStorage.getItem(TOKEN_KEY) || "";
-  const msg = Object.assign({ type: "cmd", op: "fan", token }, body);
+  const kind = op || "fan";
+  const msg = Object.assign({ type: "cmd", op: kind, token }, body);
   ws.send(JSON.stringify(msg));
   pendingSince = Date.now();
-  logLine("→ " + JSON.stringify(Object.assign({}, body, { token: token ? "***" : "" })));
+  logLine("→ " + kind + " " + JSON.stringify(Object.assign({}, body, { token: token ? "***" : "" })));
+}
+
+// The OTA check rides the same socket as the fan cmds: board2 polls its host
+// the moment the cmd lands instead of waiting for the 10-minute timer.
+function otaOnline(on) {
+  board2Online = on;
+  $("otaBtn").disabled = !on;
+  $("otaBtn").title = on
+    ? "Ask Board 2 to poll the OTA host now"
+    : "Board 2 offline";
 }
 
 function applyMode(mode) {
@@ -241,10 +272,11 @@ function setOffline(isOffline) {
   $("tiles").classList.toggle("stale", isOffline);
   setDot("boardDot", isOffline ? "bad" : "ok");
   $("boardText").textContent = isOffline ? "Board 2 offline" : "Board 2 online";
+  otaOnline(!isOffline);
   if (isOffline) {
     // A rolled-back / powered-off board must not leave last cycle's buttons up.
     $("turboBtn").style.display = "none";
-    $("fwRow").textContent = "?";
+    setFw(2, "");
     lastCaps = "";
     setDot("aiDot", "");
     $("aiText").textContent = "AI —";
@@ -304,7 +336,7 @@ function renderTelemetry(t) {
   if (!hasTurbo && lastMode === "turbo") {
     $("fanMode").textContent = (t.fanMode || "").toUpperCase() || "—";
   }
-  $("fwRow").textContent = t.fw || "?";
+  setFw(2, t.fw);
 
   $("age").textContent = "last telemetry " + new Date(lastTelemetryAt).toLocaleTimeString();
 }
@@ -344,16 +376,19 @@ function connect() {
       $("boardText").textContent = m.board2 ? "Board 2 online" : "Board 2 offline";
       setDot("b1Dot", m.board1 ? "ok" : "warn");
       $("b1Text").textContent = m.board1 ? "Board 1 online" : "Board 1 offline";
-      if (m.fw) $("fwRow").textContent = m.fw;
+      setFw(2, m.board2 ? m.fw : "");
+      setFw(1, m.board1 ? m.fw1 : "");
+      otaOnline(!!m.board2);
       if (!m.board2) setOffline(true);
       return;
     }
     if (m.type === "ack") {
       pendingSince = 0;
+      const what = m.op === "ota" ? "update check" : "ack";
       if (m.ok) {
-        logLine("← ack ok");
+        logLine("← " + what + " ok");
       } else {
-        logLine("← ack error: " + (m.error || "unknown"));
+        logLine("← " + what + " error: " + (m.error || "unknown"));
       }
       return;
     }
@@ -378,6 +413,14 @@ $("speed").addEventListener("input", () => {
 
 $("sendSpeed").addEventListener("click", () => {
   sendCmd({ speed: Number($("speed").value) });
+});
+
+$("otaBtn").addEventListener("click", () => {
+  if (!localStorage.getItem(TOKEN_KEY)) {
+    logLine("save the command token first");
+    return;
+  }
+  sendCmd({}, "ota");
 });
 
 $("saveToken").addEventListener("click", () => {

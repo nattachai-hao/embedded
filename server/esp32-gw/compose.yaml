@@ -3,7 +3,7 @@ name: esp32-gw
 services:
   esp32-gw:
     build: ./app
-    image: esp32-gw:2026-12-04
+    image: esp32-gw:2026-12-04c
     container_name: esp32-gw
     restart: unless-stopped
     read_only: true
@@ -17,6 +17,7 @@ services:
     environment:
       - GW_TOKEN=${GW_TOKEN}
       - GW_LOG_LEVEL=${GW_LOG_LEVEL:-INFO}
+      - GW_DISCORD_WEBHOOK=${GW_DISCORD_WEBHOOK:-}
     ports:
       - 127.0.0.1:8091:8091   # tunnel ingress env-gw -> here; never published on 0.0.0.0
     healthcheck:
