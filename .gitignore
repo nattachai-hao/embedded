@@ -1,0 +1,11 @@
+# Personal plan/design docs (task briefs, demos, diagrams) — not code
+personal_docs/
+
+# Legacy symlink kept while background agents still reference old paths
+remote-system
+
+# Per-board Wi-Fi credentials and demo-site addresses
+WiFiSecrets.h
+
+# Gateway token and other env secrets (server/esp32-gw/.env holds GW_TOKEN)
+.env

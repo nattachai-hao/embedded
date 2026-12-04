@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 Remote Ops</title>
+<style>
+  :root {
+    --bg: #0b1120;
+    --panel: #151f32;
+    --panel2: #1b2940;
+    --line: #26364f;
+    --text: #e6edf7;
+    --muted: #8fa3bd;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --accent: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--panel2);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--ok); }
+  .dot.bad { background: var(--bad); }
+  .dot.warn { background: var(--warn); }
+  main { padding: 16px 18px 40px; max-width: 1080px; margin: 0 auto; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+  }
+  .tile {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .tile .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .tile .sub { font-size: 12px; color: var(--muted); }
+  section {
+    margin-top: 16px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  section h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  button {
+    font: inherit;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--panel2);
+    color: var(--text);
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.active { border-color: var(--accent); background: #23395c; }
+  #turboBtn { border-color: var(--warn); color: var(--warn); font-weight: 700; }
+  #turboBtn.active { background: #3a2a0b; }
+  input[type="range"] { flex: 1 1 220px; accent-color: var(--accent); }
+  input[type="password"], input[type="text"] {
+    font: inherit;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #0e1728;
+    color: var(--text);
+    min-width: 220px;
+  }
+  .muted { color: var(--muted); font-size: 13px; }
+  #log {
+    margin-top: 10px;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted);
+    white-space: pre-wrap;
+    max-height: 120px;
+    overflow: auto;
+  }
+  #offline {
+    display: none;
+    margin-top: 14px;
+    padding: 12px 14px;
+    border: 1px solid #7f1d1d;
+    background: #2a1114;
+    color: #fecaca;
+    border-radius: 10px;
+    font-weight: 600;
+  }
+  #offline.show { display: block; }
+  .stale { opacity: .45; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32 Remote Ops</h1>
+  <span class="pill"><span id="gwDot" class="dot"></span><span id="gwText">gateway…</span></span>
+  <span class="pill"><span id="boardDot" class="dot"></span><span id="boardText">Board 2 …</span></span>
+  <span class="pill"><span id="b1Dot" class="dot"></span><span id="b1Text">Board 1 …</span></span>
+  <span class="pill">fw <strong id="fwRow">?</strong></span>
+  <span class="pill"><span id="aiDot" class="dot"></span><span id="aiText">AI —</span></span>
+</header>
+
+<main>
+  <div id="offline">Board offline — no telemetry for 15 s</div>
+
+  <div class="grid" id="tiles">
+    <div class="tile"><div class="label">Air (MQ-135)</div><div class="value" id="mq135">—</div><div class="sub" id="mqLevel">—</div></div>
+    <div class="tile"><div class="label">Air score</div><div class="value" id="mqScore">—</div><div class="sub">0–100</div></div>
+    <div class="tile"><div class="label">Sound</div><div class="value" id="soundDb">—</div><div class="sub">dB (est.)</div></div>
+    <div class="tile"><div class="label">Fan</div><div class="value" id="fanPercent">—</div><div class="sub" id="fanMode">—</div></div>
+    <div class="tile"><div class="label">Temperature</div><div class="value" id="temperature">—</div><div class="sub">Board 1 · DHT</div></div>
+    <div class="tile"><div class="label">Humidity</div><div class="value" id="humidity">—</div><div class="sub">Board 1 · DHT</div></div>
+    <div class="tile"><div class="label">PIR</div><div class="value" id="pir">—</div><div class="sub" id="pirSub">Board 1 · motion</div></div>
+    <div class="tile"><div class="label">Light</div><div class="value" id="lux">—</div><div class="sub">lux · Board 1</div></div>
+  </div>
+
+  <section>
+    <h2>Fan control</h2>
+    <div class="row">
+      <button data-mode="auto" id="autoBtn">AUTO</button>
+      <button data-mode="ai" id="aiBtn">AI</button>
+      <button data-mode="manual" id="manualBtn">MANUAL</button>
+      <button id="turboBtn" style="display:none">TURBO</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <input type="range" id="speed" min="0" max="100" step="1" value="60">
+      <button id="sendSpeed">Send speed</button>
+      <span class="muted" id="speedLabel">60 %</span>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <input type="password" id="token" placeholder="command token (kept in this browser)" autocomplete="off">
+      <button id="saveToken">Save token</button>
+      <span class="muted" id="tokenState">no token saved — commands will be ignored</span>
+    </div>
+    <div id="log"></div>
+  </section>
+
+  <section>
+    <h2>Notes</h2>
+    <p class="muted" style="margin:0">
+      Viewing needs no token. Commands need the gateway token and are relayed to Board 2 over one
+      outbound WebSocket. <span id="age">waiting for telemetry…</span>
+    </p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const OFFLINE_MS = 15000;
+const TOKEN_KEY = "esp32gwToken";
+
+let ws = null;
+let lastTelemetryAt = 0;
+let lastCaps = "";
+let lastMode = "";
+let pendingSince = 0;
+
+function logLine(text) {
+  const el = $("log");
+  const t = new Date().toLocaleTimeString();
+  el.textContent = `[${t}] ${text}\n` + el.textContent;
+  if (el.textContent.length > 4000) el.textContent = el.textContent.slice(0, 4000);
+}
+
+function setDot(id, state) {
+  const el = $(id);
+  el.className = "dot" + (state ? " " + state : "");
+}
+
+function fmt(v, digits, unit) {
+  if (v === null || v === undefined || v === "") return "—";
+  const n = Number(v);
+  if (Number.isNaN(n)) return String(v);
+  return n.toFixed(digits) + (unit || "");
+}
+
+function setTokenState() {
+  const saved = localStorage.getItem(TOKEN_KEY) || "";
+  $("token").value = saved;
+  $("tokenState").textContent = saved
+    ? "token saved in this browser"
+    : "no token saved — commands will be ignored";
+  return saved;
+}
+
+function sendCmd(body) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    logLine("not connected to gateway");
+    return;
+  }
+  const token = localStorage.getItem(TOKEN_KEY) || "";
+  const msg = Object.assign({ type: "cmd", op: "fan", token }, body);
+  ws.send(JSON.stringify(msg));
+  pendingSince = Date.now();
+  logLine("→ " + JSON.stringify(Object.assign({}, body, { token: token ? "***" : "" })));
+}
+
+function applyMode(mode) {
+  lastMode = mode || "";
+  for (const m of ["auto", "ai", "manual", "turbo"]) {
+    const btn = $(m + "Btn");
+    if (btn) btn.classList.toggle("active", lastMode === m);
+  }
+  if (lastMode === "turbo") {
+    $("fanMode").textContent = "TURBO";
+  }
+}
+
+function setOffline(isOffline) {
+  $("offline").classList.toggle("show", isOffline);
+  $("tiles").classList.toggle("stale", isOffline);
+  setDot("boardDot", isOffline ? "bad" : "ok");
+  $("boardText").textContent = isOffline ? "Board 2 offline" : "Board 2 online";
+  if (isOffline) {
+    // A rolled-back / powered-off board must not leave last cycle's buttons up.
+    $("turboBtn").style.display = "none";
+    $("fwRow").textContent = "?";
+    lastCaps = "";
+    setDot("aiDot", "");
+    $("aiText").textContent = "AI —";
+  }
+}
+
+function renderTelemetry(t) {
+  lastTelemetryAt = Date.now();
+  setOffline(false);
+
+  $("mq135").textContent = t.mq135 ?? "—";
+  $("mqScore").textContent = t.mqScore ?? "—";
+  $("mqLevel").textContent = t.mqLevel || "—";
+  $("soundDb").textContent = fmt(t.soundDb, 1, " dB");
+  $("fanPercent").textContent = fmt(t.fanPercent, 0, " %");
+
+  const mode = t.fanMode || "";
+  if (mode === "ai") {
+    $("fanMode").textContent = "AI";
+  } else if (mode === "turbo") {
+    $("fanMode").textContent = "TURBO";
+  } else {
+    $("fanMode").textContent = mode ? mode.toUpperCase() : "—";
+  }
+  applyMode(mode);
+
+  $("temperature").textContent = fmt(t.temperature, 1, " °C");
+  $("humidity").textContent = fmt(t.humidity, 1, " %");
+  $("pir").textContent = t.pir === null || t.pir === undefined ? "—" : (Number(t.pir) ? "MOTION" : "clear");
+  $("lux").textContent = fmt(t.lux, 0, " lx");
+
+  const b1 = !!t.board1Online;
+  setDot("b1Dot", b1 ? "ok" : "warn");
+  $("b1Text").textContent = b1 ? "Board 1 online" : "Board 1 offline";
+
+  // AI badge: task 01 fields, absent on a threshold-only build.
+  if (t.aiDecision === "on" || t.aiDecision === "off") {
+    const pct = t.aiConfidence !== undefined ? ` · ${(Number(t.aiConfidence) * 100).toFixed(1)} %` : "";
+    $("aiText").textContent = `AI · FAN_${String(t.aiDecision).toUpperCase()}${pct}`;
+    setDot("aiDot", "ok");
+  } else if (t.aiDecision === "fallback") {
+    $("aiText").textContent = "AI offline — threshold mode";
+    setDot("aiDot", "warn");
+  } else if (t.fanDetail) {
+    $("aiText").textContent = String(t.fanDetail);
+    setDot("aiDot", mode === "ai" ? "ok" : "");
+  } else {
+    $("aiText").textContent = "AI —";
+    setDot("aiDot", "");
+  }
+
+  // Capability-flagged feature detection, never version sniffing (task 08).
+  const caps = t.caps || "";
+  lastCaps = caps;
+  const hasTurbo = caps === "turbo";
+  $("turboBtn").style.display = hasTurbo ? "" : "none";
+  if (!hasTurbo && lastMode === "turbo") {
+    $("fanMode").textContent = (t.fanMode || "").toUpperCase() || "—";
+  }
+  $("fwRow").textContent = t.fw || "?";
+
+  $("age").textContent = "last telemetry " + new Date(lastTelemetryAt).toLocaleTimeString();
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws/viewer`);
+
+  ws.onopen = () => {
+    setDot("gwDot", "ok");
+    $("gwText").textContent = "gateway connected";
+    logLine("gateway connected");
+  };
+
+  ws.onclose = () => {
+    setDot("gwDot", "bad");
+    $("gwText").textContent = "gateway lost";
+    logLine("gateway closed — retrying in 2 s");
+    setTimeout(connect, 2000);
+  };
+
+  ws.onerror = () => {
+    setDot("gwDot", "bad");
+    $("gwText").textContent = "gateway error";
+  };
+
+  ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+
+    if (m.type === "telemetry") {
+      renderTelemetry(m);
+      return;
+    }
+    if (m.type === "status") {
+      setDot("boardDot", m.board2 ? "ok" : "bad");
+      $("boardText").textContent = m.board2 ? "Board 2 online" : "Board 2 offline";
+      setDot("b1Dot", m.board1 ? "ok" : "warn");
+      $("b1Text").textContent = m.board1 ? "Board 1 online" : "Board 1 offline";
+      if (m.fw) $("fwRow").textContent = m.fw;
+      if (!m.board2) setOffline(true);
+      return;
+    }
+    if (m.type === "ack") {
+      pendingSince = 0;
+      if (m.ok) {
+        logLine("← ack ok");
+      } else {
+        logLine("← ack error: " + (m.error || "unknown"));
+      }
+      return;
+    }
+  };
+}
+
+document.querySelectorAll("button[data-mode]").forEach((btn) => {
+  btn.addEventListener("click", () => sendCmd({ mode: btn.dataset.mode }));
+});
+
+$("turboBtn").addEventListener("click", () => {
+  if (lastCaps !== "turbo") {
+    logLine("turbo not advertised by this firmware");
+    return;
+  }
+  sendCmd({ mode: "turbo" });
+});
+
+$("speed").addEventListener("input", () => {
+  $("speedLabel").textContent = $("speed").value + " %";
+});
+
+$("sendSpeed").addEventListener("click", () => {
+  sendCmd({ speed: Number($("speed").value) });
+});
+
+$("saveToken").addEventListener("click", () => {
+  const v = $("token").value.trim();
+  if (v) localStorage.setItem(TOKEN_KEY, v);
+  else localStorage.removeItem(TOKEN_KEY);
+  setTokenState();
+  logLine(v ? "token saved" : "token cleared");
+});
+
+setInterval(() => {
+  if (lastTelemetryAt && Date.now() - lastTelemetryAt > OFFLINE_MS) {
+    setOffline(true);
+  }
+  if (pendingSince && Date.now() - pendingSince > 4000) {
+    pendingSince = 0;
+    logLine("no ack after 4 s — check the token");
+  }
+}, 1000);
+
+setTokenState();
+connect();
+</script>
+</body>
+</html>

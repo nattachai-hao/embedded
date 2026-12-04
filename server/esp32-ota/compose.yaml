@@ -1,0 +1,40 @@
+name: esp32-ota
+
+services:
+  ota:
+    build: ./app
+    image: esp32-ota:${OTA_TAG:-2026-12-04}
+    container_name: esp32-ota
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    cpus: 0.5
+    # Port 8088, not the plan's 8080: mcvtools already holds 0.0.0.0:8080 on
+    # this host. Loopback only - the tunnel ingress is the only way in.
+    ports:
+      - 127.0.0.1:8088:8088
+    volumes:
+      # ro: the server never writes; release.sh edits the host file and the
+      # server re-reads it per request.
+      - ./firmware:/data/firmware:ro
+      - ./manifest.json:/data/manifest.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/health', timeout=4).read()
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
