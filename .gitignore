@@ -9,3 +9,6 @@ WiFiSecrets.h
 
 # Gateway token and other env secrets (server/esp32-gw/.env holds GW_TOKEN)
 .env
+
+# macOS Finder metadata
+.DS_Store
