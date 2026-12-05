@@ -3,7 +3,7 @@ name: esp32-gw
 services:
   esp32-gw:
     build: ./app
-    image: esp32-gw:2026-12-04c
+    image: esp32-gw:2026-12-05a
     container_name: esp32-gw
     restart: unless-stopped
     read_only: true
