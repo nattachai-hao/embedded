@@ -1,14 +1,23 @@
 // DOM-level check of the viewer's contract: telemetry render, caps feature
-// detection, offline state, AI badge, and the exact cmds each control sends.
-// Uses a fake WebSocket, so no browser is needed.
+// detection, offline state, AI badge, the exact cmds each control sends, and
+// the two auth modes the page picks from GET /health (the viewer carries no
+// token box or token field in either mode — cmds ride the login session).
+// Uses a fake WebSocket and a fake fetch, so no browser is needed.
 //
 //   npm i jsdom@25   (in any scratch dir with this script on NODE_PATH)
 //   node tools/viewer_dom_test.js
 const fs = require("fs");
 const path = require("path");
-const { JSDOM } = require("jsdom");
+const { JSDOM, VirtualConsole } = require("jsdom");
 
 const HTML = fs.readFileSync(path.join(__dirname, "..", "app", "viewer.html"), "utf8");
+
+// location.href = "/login" is intentionally unimplemented in jsdom; keep that
+// expected "not implemented: navigation" out of the report.
+const vc = new VirtualConsole();
+vc.on("jsdomError", (e) => {
+  if (!String(e.message).includes("Not implemented: navigation")) console.error(e);
+});
 
 let checks = 0;
 let fails = 0;
@@ -18,33 +27,42 @@ function ok(label, cond, detail) {
   else { fails++; console.log("FAIL  " + label + "  [" + detail + "]"); }
 }
 
-const dom = new JSDOM(HTML, {
-  url: "https://env-gw.example/",
-  runScripts: "dangerously",
-  pretendToBeVisual: true,
-  beforeParse(window) {
-    class FakeWS {
-      constructor(url) {
-        this.url = url;
-        this.readyState = 1;
-        this.onopen = this.onclose = this.onerror = this.onmessage = null;
-        window.__sockets = window.__sockets || [];
-        window.__sockets.push(this);
-        setTimeout(() => this.onopen && this.onopen(), 0);
+function build(authOn) {
+  const dom = new JSDOM(HTML, {
+    url: "https://env-gw.example/",
+    runScripts: "dangerously",
+    pretendToBeVisual: true,
+    virtualConsole: vc,
+    beforeParse(window) {
+      window.fetch = () => Promise.resolve({ json: () => Promise.resolve({ auth: authOn }) });
+      class FakeWS {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 1;
+          this.onopen = this.onclose = this.onerror = this.onmessage = null;
+          window.__sockets = window.__sockets || [];
+          window.__sockets.push(this);
+          setTimeout(() => this.onopen && this.onopen(), 0);
+        }
+        send(data) { window.__sent = window.__sent || []; window.__sent.push(JSON.parse(data)); }
+        close() { this.readyState = 3; }
       }
-      send(data) { window.__sent = window.__sent || []; window.__sent.push(JSON.parse(data)); }
-      close() { this.readyState = 3; }
-    }
-    FakeWS.OPEN = 1;
-    window.WebSocket = FakeWS;
-    window.__emit = (obj) => {
-      const ws = (window.__sockets || [])[0];
-      if (ws && ws.onmessage) ws.onmessage({ data: JSON.stringify(obj) });
-    };
-  },
-});
+      FakeWS.OPEN = 1;
+      window.WebSocket = FakeWS;
+      window.__emit = (obj) => {
+        const ws = (window.__sockets || [])[0];
+        if (ws && ws.onmessage) ws.onmessage({ data: JSON.stringify(obj) });
+      };
+      window.__close = (code) => {
+        const ws = (window.__sockets || [])[0];
+        if (ws && ws.onclose) ws.onclose({ code });
+      };
+    },
+  });
+  return dom.window;
+}
 
-const w = dom.window;
+const w = build(false);            // legacy gateway: auth:false from /health
 const $ = (id) => w.document.getElementById(id);
 const baseTelemetry = {
   type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good", soundDb: 41.2,
@@ -54,6 +72,11 @@ const baseTelemetry = {
 
 setTimeout(() => {
   ok("viewer opens /ws/viewer", w.__sockets[0].url.endsWith("/ws/viewer"), w.__sockets[0].url);
+  ok("no token box in the viewer (legacy gateway either)",
+     $("tokenRow") === null && $("tokenState") === null && $("token") === null, "");
+  ok("legacy gateway warns browser commands have no session",
+     $("log").textContent.includes("gateway login disabled"), $("log").textContent.split("\n").slice(0, 2).join(" / "));
+  ok("legacy mode hides Log out", $("logoutBtn").style.display === "none", $("logoutBtn").style.display);
 
   // 2.0.0: fw shown, no TURBO
   w.__emit({ ...baseTelemetry, fw: "2.0.0" });
@@ -94,14 +117,13 @@ setTimeout(() => {
   const sentSpeed = (w.__sent || []).slice(-1)[0];
   ok("slider sends speed:75", sentSpeed && sentSpeed.speed === 75, JSON.stringify(sentSpeed));
 
-  // instant OTA check: rides the same socket, same token, no fan payload
+  // instant OTA check: rides the same socket, bare in both auth modes
   ok("check-for-update button renders", !!$("otaBtn"), $("otaBtn") && $("otaBtn").textContent);
   ok("ota button enabled while board2 online", $("otaBtn").disabled === false, String($("otaBtn").disabled));
-  w.localStorage.setItem("esp32gwToken", "dom-token");
   $("otaBtn").dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   const sentOta = (w.__sent || []).slice(-1)[0];
-  ok("ota click sends type:cmd op:ota with token",
-     sentOta && sentOta.type === "cmd" && sentOta.op === "ota" && sentOta.token === "dom-token",
+  ok("legacy ota click sends bare type:cmd op:ota (no token field)",
+     sentOta && sentOta.type === "cmd" && sentOta.op === "ota" && !("token" in sentOta),
      JSON.stringify(sentOta));
   ok("ota click carries no fan fields",
      sentOta && sentOta.mode === undefined && sentOta.speed === undefined, JSON.stringify(sentOta));
@@ -134,6 +156,98 @@ setTimeout(() => {
      $("fw2Row").textContent + " / " + $("fw1Row").textContent);
   ok("reconnect enables ota button", $("otaBtn").disabled === false, String($("otaBtn").disabled));
 
-  console.log(`\n${checks - fails}/${checks} checks passed`);
-  process.exit(fails ? 1 : 0);
+  // ---- login mode: no token UI, and cmds are sent bare --------------------
+  const wa = build(true);
+  const $a = (id) => wa.document.getElementById(id);
+  setTimeout(() => {
+    ok("auth mode has no token box either", $a("tokenRow") === null && $a("tokenState") === null, "");
+    ok("auth mode shows Log out", $a("logoutBtn").style.display === "", $a("logoutBtn").style.display);
+    ok("auth mode note describes the login", $a("authNote").textContent.includes("login"),
+       $a("authNote").textContent.trim().slice(0, 40));
+
+    // Retained-history charts: seed 1200 samples (40 min at 2 s spacing,
+    // temperature == index) the way the gateway's history frame arrives.
+    const tEnd = Date.now();
+    const samples = [];
+    for (let i = 0; i < 1200; i++) {
+      samples.push([tEnd - (1199 - i) * 2000, {
+        ...baseTelemetry, temperature: i, board1Online: (i % 100) < 50,
+      }]);
+    }
+    wa.__emit({ type: "history", samples });
+    const sparkTemp = wa.document.querySelector(".spark.temp");
+    const sparkLine = wa.document.querySelector(".spark.temp path.line");
+    ok("seeded history draws the temperature sparkline",
+       (sparkLine.getAttribute("d") || "").length > 1000, (sparkLine.getAttribute("d") || "").length);
+    const tipVal = () => {
+      const m = $a("sparkTip").textContent.match(/([\d.]+) °C/);
+      return m ? Number(m[1]) : null;
+    };
+    sparkTemp.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 100, bottom: 34, width: 100, height: 34 });
+    const hoverAt = (x) => sparkTemp.dispatchEvent(
+      new wa.MouseEvent("pointermove", { clientX: x, clientY: 10, bubbles: true }));
+    hoverAt(0);   // 5m default window: left edge is 300 s before the newest sample
+    ok("hover reads the value 5m back", tipVal() === 1049, $a("sparkTip").textContent);
+    ok("hover shows the tooltip", $a("sparkTip").classList.contains("show"), $a("sparkTip").textContent);
+    ok("hover marks the crosshair line",
+       wa.document.querySelector(".spark.temp line.hover").getAttribute("class") === "hover on",
+       wa.document.querySelector(".spark.temp line.hover").getAttribute("x1"));
+    hoverAt(50);  // middle of the 5m window: 150 s before the newest sample
+    ok("hover midpoint value", tipVal() === 1124, $a("sparkTip").textContent);
+    sparkTemp.dispatchEvent(new wa.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    ok("ArrowLeft walks one sample back", tipVal() === 1123, $a("sparkTip").textContent);
+    sparkTemp.dispatchEvent(new wa.MouseEvent("pointerleave", { bubbles: true }));
+    ok("pointerleave hides the tooltip", !$a("sparkTip").classList.contains("show"), "");
+
+    const win30 = wa.document.querySelector('button[data-window="1800000"]');
+    win30.dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    ok("30m window button pressed", win30.getAttribute("aria-pressed") === "true"
+       && wa.document.querySelector('button[data-window="300000"]').getAttribute("aria-pressed") === "false", "");
+    hoverAt(0);   // 30m back: retention boundary, the 40-min-old samples are gone
+    const oldest = tipVal();
+    ok("oldest retained value is ~30m back, not the first ever sent",
+       oldest !== null && oldest > 200 && oldest < 400, $a("sparkTip").textContent);
+    hoverAt(50);
+    ok("30m midpoint value", tipVal() === 749, $a("sparkTip").textContent);
+
+    const b1Bars = wa.document.querySelectorAll("#barsB1 i");
+    ok("health row renders 60 buckets over the window", b1Bars.length === 60, String(b1Bars.length));
+    ok("health buckets keep a past board1 dropout visible",
+       wa.document.querySelectorAll("#barsB1 i.bad").length > 0, "");
+    // The bars are rebuilt every second, so the read-out must be the shared
+    // custom tooltip (a native title would be destroyed before appearing).
+    const barsB1 = wa.document.querySelector("#barsB1");
+    barsB1.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, right: 100, bottom: 24, width: 100, height: 24 });
+    barsB1.dispatchEvent(new wa.MouseEvent("pointermove", { clientX: 5, clientY: 10, bubbles: true }));
+    ok("health hover shows the custom tooltip with span + counts",
+       $a("sparkTip").classList.contains("show")
+       && $a("sparkTip").textContent.startsWith("Board 1 · sensors · ")
+       && /–/.test($a("sparkTip").textContent)
+       && /ok \d+s/.test($a("sparkTip").textContent)
+       && /bad \d+s/.test($a("sparkTip").textContent),
+       $a("sparkTip").textContent);
+    barsB1.dispatchEvent(new wa.MouseEvent("pointerleave", { bubbles: true }));
+    ok("health pointerleave hides the tooltip", !$a("sparkTip").classList.contains("show"), "");
+
+    wa.__emit({ ...baseTelemetry, fw: "2.1.0", caps: "turbo" });
+    $a("autoBtn").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    const bare = (wa.__sent || []).slice(-1)[0];
+    ok("auth-mode cmd has no token field", bare && bare.type === "cmd" && !("token" in bare),
+       JSON.stringify(bare));
+    ok("auth-mode cmd keeps its payload", bare && bare.mode === "auto", JSON.stringify(bare));
+
+    $a("otaBtn").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    const bareOta = (wa.__sent || []).slice(-1)[0];
+    ok("auth-mode ota click needs no saved token",
+       bareOta && bareOta.op === "ota" && !("token" in bareOta), JSON.stringify(bareOta));
+
+    wa.__close(4001);
+    ok("close 4001 logs session expiry", $a("log").textContent.includes("session expired"),
+       $a("log").textContent.split("\n")[0]);
+
+    console.log(`\n${checks - fails}/${checks} checks passed`);
+    process.exit(fails ? 1 : 0);
+  }, 100);
 }, 100);

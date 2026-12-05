@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in — ESP32 Remote Ops</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center;
+         background:#0a0a0a; color:#ededed;
+         font:14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  form { width:330px; padding:22px; border:1px solid #262626; border-radius:12px;
+         background:#141414; display:grid; gap:12px; }
+  h1 { font-size:19px; margin:0 0 2px; font-weight:600; letter-spacing:-.02em; }
+  .sub { margin:0 0 6px; font-size:11.5px; color:#858585; }
+  label { display:grid; gap:5px; font-size:11px; font-weight:600; letter-spacing:.07em;
+          text-transform:uppercase; color:#8f8f8f; }
+  input { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid #262626;
+          background:#0f0f0f; color:#ededed; }
+  button { font:inherit; padding:9px 14px; border-radius:8px; border:1px solid #262626;
+           background:#1b1b1b; color:#ededed; cursor:pointer; transition:background .12s, border-color .12s; }
+  button:hover { background:#222; border-color:#3a3a3a; }
+  :focus-visible { outline:2px solid #5aa9e6; outline-offset:2px; }
+  .err { color:#ff6b6b; font-size:12.5px; min-height:1em; }
+</style>
+</head>
+<body>
+<form method="post" action="/login">
+  <h1>ESP32 Remote Ops</h1>
+  <p class="sub">Sign in to control the fan and check firmware.</p>
+  <label>Email<input type="email" name="email" autocomplete="username" required autofocus></label>
+  <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+  <div class="err"><!--error--></div>
+  <button type="submit">Sign in</button>
+</form>
+</body>
+</html>

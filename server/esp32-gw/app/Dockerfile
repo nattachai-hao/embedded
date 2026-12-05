@@ -7,7 +7,7 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir "aiohttp>=3.10,<4"
 
-COPY main.py notify.py viewer.html ./
+COPY main.py auth.py notify.py viewer.html login.html ./
 
 RUN addgroup -S -g 1000 gw && adduser -S -u 1000 -G gw gw
 USER gw

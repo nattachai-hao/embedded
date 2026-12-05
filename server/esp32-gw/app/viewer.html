@@ -3,202 +3,661 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0a0a0a">
 <title>ESP32 Remote Ops</title>
 <style>
   :root {
-    --bg: #0b1120;
-    --panel: #151f32;
-    --panel2: #1b2940;
-    --line: #26364f;
-    --text: #e6edf7;
-    --muted: #8fa3bd;
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --accent: #60a5fa;
+    --bg: #0a0a0a;
+    --sidebar: #0d0d0d;
+    --card: #141414;
+    --card2: #1b1b1b;
+    --line: #262626;
+    --line-soft: #1e1e1e;
+    --text: #ededed;
+    --muted: #8f8f8f;
+    --dim: #858585;
+    --faint: #4a4a4a;
+    --ok: #3ecf8e;
+    --warn: #f5b544;
+    --bad: #ff6b6b;
+    --accent: #5aa9e6;
   }
   * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  header {
-    display: flex;
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- shell ---------- */
+  .app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+
+  .sidebar {
+    position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column; gap: 22px;
+    padding: 16px 12px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 2px; }
+  .brand .mark {
+    width: 24px; height: 24px; border-radius: 7px; flex: 0 0 auto;
+    background: linear-gradient(140deg, #4ade9b, #219a68);
+    color: #04140d; font-weight: 800; font-size: 11px;
+    display: grid; place-items: center; letter-spacing: -.02em;
+  }
+  .brand b { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+  .brand span { display: block; font-size: 11px; color: var(--dim); }
+
+  .nav { display: flex; flex-direction: column; gap: 18px; }
+  .nav-group { display: flex; flex-direction: column; gap: 1px; }
+  .nav-label {
+    font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase;
+    color: var(--dim); padding: 0 10px 7px;
+  }
+  .nav a {
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 10px; border-radius: 7px;
+    color: var(--muted); text-decoration: none; font-size: 13px;
+    transition: background .12s, color .12s;
+  }
+  .nav a svg { flex: 0 0 auto; opacity: .75; }
+  .nav a:hover { background: var(--card2); color: var(--text); }
+  .nav a.active {
+    background: var(--card2); color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .nav a.active svg { opacity: 1; color: var(--ok); }
+
+  .sidebar-foot {
+    margin-top: auto; padding: 12px 10px 2px;
+    border-top: 1px solid var(--line-soft);
+    font-size: 11.5px; line-height: 1.5; color: var(--dim);
+  }
+
+  /* ---------- main ---------- */
+  main { padding: 0 32px 64px; max-width: 1180px; width: 100%; margin: 0 auto; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 16px 0 22px;
+  }
+  .crumbs { font-size: 12.5px; color: var(--dim); }
+  .crumbs b { color: var(--muted); font-weight: 500; }
+  .crumbs .slash { padding: 0 5px; color: var(--faint); }
+  .top-actions { display: flex; align-items: center; gap: 8px; }
+
+  .page-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 10px 18px;
-    padding: 14px 18px;
-    border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    margin-bottom: 20px; scroll-margin-top: 20px;
   }
-  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--line);
-    background: var(--panel2);
-    font-size: 13px;
-    color: var(--muted);
+  .win-wrap { display: flex; align-items: center; gap: 8px; }
+  .win-label { font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+  h1 { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: -.025em; }
+  .live {
+    display: inline-flex; align-items: center; gap: 7px;
+    margin-left: 10px; padding: 3px 9px 3px 8px;
+    border: 1px solid rgba(62,207,142,.26); background: rgba(62,207,142,.07);
+    border-radius: 999px; color: var(--ok);
+    font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    vertical-align: 4px;
   }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-  .dot.ok { background: var(--ok); }
-  .dot.bad { background: var(--bad); }
-  .dot.warn { background: var(--warn); }
-  main { padding: 16px 18px 40px; max-width: 1080px; margin: 0 auto; }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
+  .live i {
+    width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+    box-shadow: 0 0 0 3px rgba(62,207,142,.13);
+    animation: breathe 2.4s ease-in-out infinite;
   }
-  .tile {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 12px 14px;
+  .live.down {
+    border-color: rgba(255,107,107,.28); background: rgba(255,107,107,.07); color: var(--bad);
   }
-  .tile .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-  .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .tile .sub { font-size: 12px; color: var(--muted); }
-  section {
-    margin-top: 16px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 14px;
-  }
-  section h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
-  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .live.down i { box-shadow: 0 0 0 3px rgba(255,107,107,.13); animation: none; }
+  @keyframes breathe { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .live i { animation: none; } html { scroll-behavior: auto; } }
+
+  /* ---------- controls ---------- */
   button {
-    font: inherit;
-    padding: 8px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: var(--panel2);
-    color: var(--text);
-    cursor: pointer;
+    font: inherit; font-size: 13px; padding: 7px 12px;
+    border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card2); color: var(--text); cursor: pointer;
+    transition: background .12s, border-color .12s, color .12s;
   }
-  button:hover { border-color: var(--accent); }
-  button.active { border-color: var(--accent); background: #23395c; }
-  #turboBtn { border-color: var(--warn); color: var(--warn); font-weight: 700; }
-  #turboBtn.active { background: #3a2a0b; }
-  #otaBtn {
-    font: inherit;
-    font-size: 13px;
-    padding: 3px 12px;
-    border-radius: 999px;
-    border: 1px solid var(--accent);
-    background: var(--panel2);
-    color: var(--text);
-    cursor: pointer;
+  button:hover:not(:disabled) { background: #222; border-color: #3a3a3a; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* ---------- sections ---------- */
+  section { margin-top: 30px; scroll-margin-top: 20px; }
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
   }
-  #otaBtn:hover:not(:disabled) { background: #23395c; }
-  #otaBtn:disabled { opacity: .45; cursor: not-allowed; border-color: var(--line); }
-  input[type="range"] { flex: 1 1 220px; accent-color: var(--accent); }
-  input[type="password"], input[type="text"] {
-    font: inherit;
-    padding: 7px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: #0e1728;
-    color: var(--text);
-    min-width: 220px;
+  .sec-head h2 {
+    margin: 0; font-size: 12px; font-weight: 600;
+    letter-spacing: .09em; text-transform: uppercase; color: var(--muted);
   }
-  .muted { color: var(--muted); font-size: 13px; }
-  #log {
-    margin-top: 10px;
-    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: var(--muted);
-    white-space: pre-wrap;
-    max-height: 120px;
-    overflow: auto;
+  .sec-head .hint { font-size: 11.5px; color: var(--dim); }
+
+  /* ---------- stat cards ---------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(172px, 1fr)); gap: 10px; }
+  .tile {
+    position: relative; overflow: hidden;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 13px 14px 14px; min-height: 96px;
+    display: flex; flex-direction: column; justify-content: flex-start;
   }
-  #offline {
-    display: none;
-    margin-top: 14px;
-    padding: 12px 14px;
-    border: 1px solid #7f1d1d;
-    background: #2a1114;
-    color: #fecaca;
-    border-radius: 10px;
-    font-weight: 600;
+  .tile.with-spark { padding-bottom: 38px; }
+  .tile .label {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 10.5px; font-weight: 600; letter-spacing: .075em;
+    text-transform: uppercase; color: var(--muted);
   }
-  #offline.show { display: block; }
+  .tile .label svg { opacity: .45; flex: 0 0 auto; }
+  .tile .value {
+    margin-top: 7px; font-size: 26px; font-weight: 600; letter-spacing: -.02em;
+    line-height: 1.15; font-variant-numeric: tabular-nums;
+  }
+  .tile .sub { margin-top: 1px; font-size: 11.5px; color: var(--dim); }
+  .spark {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 34px;
+    cursor: crosshair; touch-action: pan-y;
+  }
+  .spark svg { display: block; width: 100%; height: 100%; }
+  .spark path.line {
+    fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .spark path.area { fill: currentColor; opacity: .12; stroke: none; }
+  .spark line.hover {
+    stroke: #fff; stroke-width: 1; opacity: 0;
+    vector-effect: non-scaling-stroke; pointer-events: none;
+  }
+  .spark line.hover.on { opacity: .85; }
+  .spark.temp { color: #5aa9e6; }
+  .spark.hum { color: #37c8a0; }
+  .spark.score { color: #3ecf8e; }
+  .spark.sound { color: #a78bfa; }
+  .spark.mq { color: #f08a4b; }
+  .spark.fan { color: #a3a3a3; }
+  .spark.lux { color: #f5b544; }
+  /* Shared hover read-out for the sparklines; fixed so tile overflow can't clip it. */
+  #sparkTip {
+    display: none; position: fixed; z-index: 50; pointer-events: none;
+    padding: 5px 9px; border-radius: 7px; white-space: nowrap;
+    background: var(--card2); border: 1px solid var(--line);
+    font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text);
+    box-shadow: 0 6px 18px rgba(0,0,0,.45);
+  }
+  #sparkTip.show { display: block; }
   .stale { opacity: .45; }
-  a { color: var(--accent); }
+
+  /* ---------- control cards ---------- */
+  .cards2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 15px; }
+  .card h3 {
+    margin: 0 0 12px; font-size: 11px; font-weight: 600;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
+  }
+  .seg {
+    display: inline-flex; gap: 2px; padding: 3px;
+    background: #0f0f0f; border: 1px solid var(--line); border-radius: 9px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted);
+    padding: 6px 15px; border-radius: 6px;
+    font-size: 12px; font-weight: 600; letter-spacing: .05em;
+  }
+  .seg button:hover:not(:disabled) { background: #1c1c1c; color: var(--text); border-color: transparent; }
+  .seg button.active {
+    background: var(--card2); color: var(--text);
+    box-shadow: 0 1px 0 rgba(255,255,255,.04), inset 0 0 0 1px var(--line);
+  }
+  #turboBtn { color: var(--warn); }
+  #turboBtn.active { background: rgba(245,181,68,.13); color: var(--warn); box-shadow: inset 0 0 0 1px rgba(245,181,68,.35); }
+
+  .slider-row { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+  input[type="range"] { flex: 1 1 180px; accent-color: var(--accent); height: 22px; }
+  .badge {
+    min-width: 58px; text-align: center; padding: 4px 9px;
+    border: 1px solid var(--line); border-radius: 7px; background: #0f0f0f;
+    font-size: 12.5px; font-variant-numeric: tabular-nums; color: var(--text);
+  }
+  .field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  input[type="password"], input[type="text"] {
+    font: inherit; flex: 1 1 200px; min-width: 0;
+    padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: #0f0f0f; color: var(--text);
+  }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .fine { color: var(--dim); font-size: 11.5px; margin: 10px 0 0; }
+
+  /* ---------- service health ---------- */
+  .svc {
+    display: grid; grid-template-columns: 1fr 1fr;
+    gap: 1px; background: var(--line);
+    border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  }
+  .svc-row { background: var(--card); padding: 12px 14px; }
+  .svc-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .svc-name {
+    font-size: 11px; font-weight: 600; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--muted); white-space: nowrap;
+  }
+  .svc-meta {
+    margin-left: auto; display: flex; align-items: center; gap: 6px;
+    font-size: 11.5px; color: var(--dim); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .svc-meta strong { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .svc-meta .sep { color: var(--faint); }
+  .bars { display: flex; gap: 2px; height: 24px; margin-top: 11px; }
+  .bars { cursor: crosshair; }
+  .bars i { flex: 1 1 0; border-radius: 2px; background: #1c1c1c; }
+  .bars i.ok { background: var(--ok); }
+  .bars i.warn { background: var(--warn); }
+  .bars i.bad { background: #7a3232; }
+
+  /* ---------- activity ---------- */
+  #log {
+    margin-top: 12px; padding: 10px 12px; max-height: 190px; overflow: auto;
+    background: #0d0d0d; border: 1px solid var(--line-soft); border-radius: 9px;
+    font: 11.5px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted); white-space: pre-wrap;
+  }
+  #authNote { margin: 12px 0 0; font-size: 11.5px; color: var(--dim); line-height: 1.5; }
+  #age { color: var(--muted); }
+
+  /* ---------- offline ---------- */
+  #offline {
+    display: none; align-items: center; gap: 9px;
+    margin: 0 0 16px; padding: 10px 14px;
+    background: #1c1010; border: 1px solid #4a2222; border-radius: 10px;
+    color: #f3b4b4; font-size: 13px; font-weight: 500;
+  }
+  #offline.show { display: flex; }
+  #offline::before {
+    content: ""; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--bad); box-shadow: 0 0 8px rgba(255,107,107,.5); flex: 0 0 auto;
+  }
+
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto;
+    background: var(--dim);
+  }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(62,207,142,.45); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(245,181,68,.35); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 8px rgba(255,107,107,.4); }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar {
+      position: static; height: auto; flex-direction: row; align-items: center;
+      gap: 14px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line);
+      padding: 10px 14px;
+    }
+    .brand span, .nav-label, .sidebar-foot { display: none; }
+    .nav { flex-direction: row; gap: 0; }
+    .nav-group { flex-direction: row; gap: 2px; }
+    .nav a { padding: 6px 10px; white-space: nowrap; }
+    main { padding: 0 16px 48px; }
+    .svc { grid-template-columns: 1fr; }
+    h1 { font-size: 22px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>ESP32 Remote Ops</h1>
-  <span class="pill"><span id="gwDot" class="dot"></span><span id="gwText">gateway…</span></span>
-  <span class="pill"><span id="boardDot" class="dot"></span><span id="boardText">Board 2 …</span></span>
-  <span class="pill"><span id="b1Dot" class="dot"></span><span id="b1Text">Board 1 …</span></span>
-  <span class="pill">fw2 <strong id="fw2Row">—</strong></span>
-  <span class="pill">fw1 <strong id="fw1Row">—</strong></span>
-  <button id="otaBtn" disabled>Check for update</button>
-  <span class="pill"><span id="aiDot" class="dot"></span><span id="aiText">AI —</span></span>
-</header>
-
-<main>
-  <div id="offline">Board offline — no telemetry for 15 s</div>
-
-  <div class="grid" id="tiles">
-    <div class="tile"><div class="label">Air (MQ-135)</div><div class="value" id="mq135">—</div><div class="sub" id="mqLevel">—</div></div>
-    <div class="tile"><div class="label">Air score</div><div class="value" id="mqScore">—</div><div class="sub">0–100</div></div>
-    <div class="tile"><div class="label">Sound</div><div class="value" id="soundDb">—</div><div class="sub">dB (est.)</div></div>
-    <div class="tile"><div class="label">Fan</div><div class="value" id="fanPercent">—</div><div class="sub" id="fanMode">—</div></div>
-    <div class="tile"><div class="label">Temperature</div><div class="value" id="temperature">—</div><div class="sub">Board 1 · DHT</div></div>
-    <div class="tile"><div class="label">Humidity</div><div class="value" id="humidity">—</div><div class="sub">Board 1 · DHT</div></div>
-    <div class="tile"><div class="label">PIR</div><div class="value" id="pir">—</div><div class="sub" id="pirSub">Board 1 · motion</div></div>
-    <div class="tile"><div class="label">Light</div><div class="value" id="lux">—</div><div class="sub">lux · Board 1</div></div>
-  </div>
-
-  <section>
-    <h2>Fan control</h2>
-    <div class="row">
-      <button data-mode="auto" id="autoBtn">AUTO</button>
-      <button data-mode="ai" id="aiBtn">AI</button>
-      <button data-mode="manual" id="manualBtn">MANUAL</button>
-      <button id="turboBtn" style="display:none">TURBO</button>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">E</div>
+      <div><b>Remote Ops</b><span>esp32-gw</span></div>
     </div>
-    <div class="row" style="margin-top:12px">
-      <input type="range" id="speed" min="0" max="100" step="1" value="60">
-      <button id="sendSpeed">Send speed</button>
-      <span class="muted" id="speedLabel">60 %</span>
-    </div>
-    <div class="row" style="margin-top:12px">
-      <input type="password" id="token" placeholder="command token (kept in this browser)" autocomplete="off">
-      <button id="saveToken">Save token</button>
-      <span class="muted" id="tokenState">no token saved — commands will be ignored</span>
-    </div>
-    <div id="log"></div>
-  </section>
 
-  <section>
-    <h2>Notes</h2>
-    <p class="muted" style="margin:0">
-      Viewing needs no token. Commands need the gateway token and are relayed to Board 2 over one
-      outbound WebSocket. <span id="age">waiting for telemetry…</span>
-    </p>
-  </section>
-</main>
+    <nav class="nav" aria-label="Sections">
+      <div class="nav-group">
+        <div class="nav-label">General</div>
+        <a href="#overview" class="active">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/>
+            <rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/>
+          </svg>
+          Overview
+        </a>
+        <a href="#sensors">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M1.5 8h2.8l1.6-4.2L8.4 12l1.7-4H14.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Sensors
+        </a>
+        <a href="#control">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M2 4.5h6M11 4.5h3M2 11.5h3M8 11.5h6" stroke-linecap="round"/>
+            <circle cx="9.5" cy="4.5" r="1.6"/><circle cx="6.5" cy="11.5" r="1.6"/>
+          </svg>
+          Fan control
+        </a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-label">System</div>
+        <a href="#health">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M1.5 8h2.2l1.3-3 2 6 1.6-3.5 1 1.5h4.4" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Service health
+        </a>
+        <a href="#activity">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+            <path d="M4.5 6.5l2 2-2 2M8.5 10.5h3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Activity
+        </a>
+      </div>
+    </nav>
 
+    <div class="sidebar-foot">
+      Viewing is open. Fan and OTA commands are relayed to Board 2 over one outbound WebSocket.
+    </div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <div class="crumbs">esp32-gw<span class="slash">/</span><b>remote-ops</b></div>
+      <div class="top-actions">
+        <button id="reconnectBtn" title="Reopen the gateway socket">Reconnect</button>
+        <button id="logoutBtn" style="display:none">Log out</button>
+      </div>
+    </div>
+
+    <div class="page-head" id="overview">
+      <div>
+        <h1>Overview<span class="live" id="liveChip"><i></i><span id="liveText">Live</span></span></h1>
+      </div>
+      <div class="win-wrap">
+        <span class="win-label" id="winLabel">History</span>
+        <div class="seg" role="group" aria-labelledby="winLabel">
+          <button data-window="60000" aria-pressed="false">1m</button>
+          <button data-window="300000" class="active" aria-pressed="true">5m</button>
+          <button data-window="1800000" aria-pressed="false">30m</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="offline" role="alert">Board offline — no telemetry for 15 s</div>
+
+    <section id="sensors">
+      <div class="sec-head">
+        <h2>Sensors</h2>
+        <span class="hint">Board 2 hub · Board 1 relay · hover a chart to read past values</span>
+      </div>
+
+      <div class="grid" id="tiles">
+        <div class="tile with-spark">
+          <div class="label">Air · MQ-135
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M2 5.5h7.5a2 2 0 1 0-2-2M2 9.5h10a2 2 0 1 1-2 2" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="value" id="mq135">—</div>
+          <div class="sub" id="mqLevel">—</div>
+          <div class="spark mq"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Air score
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M2 12a6 6 0 1 1 12 0" stroke-linecap="round"/><path d="M8 12l3-3" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="value" id="mqScore">—</div>
+          <div class="sub">0–100</div>
+          <div class="spark score"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Sound
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M3 6v4h2l3 3V3L5 6H3z" stroke-linejoin="round"/>
+              <path d="M11 6.2a2.6 2.6 0 0 1 0 3.6" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="value" id="soundDb">—</div>
+          <div class="sub">dB estimate</div>
+          <div class="spark sound"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Fan
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <circle cx="8" cy="8" r="1.8"/><path d="M8 6.2V2M8 9.8V14M6.2 8H2M9.8 8H14" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="value" id="fanPercent">—</div>
+          <div class="sub" id="fanMode">—</div>
+          <div class="spark fan"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Temperature
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M6.5 9.5V3.2a1.5 1.5 0 0 1 3 0v6.3a3 3 0 1 1-3 0z" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="value" id="temperature">—</div>
+          <div class="sub">Board 1 · DHT</div>
+          <div class="spark temp"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Humidity
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <path d="M8 2s4 4.1 4 6.4A4 4 0 0 1 4 8.4C4 6.1 8 2 8 2z" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="value" id="humidity">—</div>
+          <div class="sub">Board 1 · DHT</div>
+          <div class="spark hum"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+
+        <div class="tile">
+          <div class="label">PIR
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <circle cx="8" cy="3.6" r="1.5"/>
+              <path d="M8 6.2v3.8l2.4 3M8 10l-2.4 3M5.6 7.6h4.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="value" id="pir">—</div>
+          <div class="sub" id="pirSub">Board 1 · motion</div>
+        </div>
+
+        <div class="tile with-spark">
+          <div class="label">Light
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+              <circle cx="8" cy="8" r="2.6"/>
+              <path d="M8 1.2v1.8M8 13v1.8M1.2 8H3M13 8h1.8M3.3 3.3l1.3 1.3M11.4 11.4l1.3 1.3M12.7 3.3l-1.3 1.3M4.6 11.4l-1.3 1.3" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="value" id="lux">—</div>
+          <div class="sub">lux · Board 1</div>
+          <div class="spark lux"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
+            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
+          </svg></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="control">
+      <div class="sec-head">
+        <h2>Fan control</h2>
+        <span class="hint">One outbound socket, no inbound ports</span>
+      </div>
+
+      <div class="cards2">
+        <div class="card">
+          <h3>Mode</h3>
+          <div class="seg" role="group" aria-label="Fan mode">
+            <button data-mode="auto" id="autoBtn" aria-pressed="false">AUTO</button>
+            <button data-mode="ai" id="aiBtn" aria-pressed="false">AI</button>
+            <button data-mode="manual" id="manualBtn" aria-pressed="false">MANUAL</button>
+            <button id="turboBtn" style="display:none" aria-pressed="false">TURBO</button>
+          </div>
+
+          <div class="slider-row">
+            <label class="sr-only" for="speed">Fan speed</label>
+            <input type="range" id="speed" min="0" max="100" step="1" value="60">
+            <span class="badge" id="speedLabel">60 %</span>
+            <button id="sendSpeed">Apply</button>
+          </div>
+          <p class="fine">Speed only applies in MANUAL. `—` in the fan tile means the board has not reported yet.</p>
+        </div>
+
+        <div class="card">
+          <h3>Session</h3>
+          <p class="fine" id="sessionNote">
+            Commands are sent over this browser's signed-in session.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="health">
+      <div class="sec-head">
+        <h2>Service health</h2>
+        <span class="hint">
+          <button id="otaBtn" disabled>Check for update</button>
+        </span>
+      </div>
+
+      <div class="svc">
+        <div class="svc-row">
+          <div class="svc-head">
+            <span class="dot" id="gwDot" aria-hidden="true"></span>
+            <span class="svc-name">Gateway</span>
+            <span class="svc-meta"><span id="gwText">gateway…</span></span>
+          </div>
+          <div class="bars" id="barsGw" aria-hidden="true"></div>
+        </div>
+
+        <div class="svc-row">
+          <div class="svc-head">
+            <span class="dot" id="boardDot" aria-hidden="true"></span>
+            <span class="svc-name">Board 2 · hub</span>
+            <span class="svc-meta">
+              <span id="boardText">Board 2 …</span>
+              <span class="sep">·</span>
+              <span>fw <strong id="fw2Row">—</strong></span>
+            </span>
+          </div>
+          <div class="bars" id="barsB2" aria-hidden="true"></div>
+        </div>
+
+        <div class="svc-row">
+          <div class="svc-head">
+            <span class="dot" id="b1Dot" aria-hidden="true"></span>
+            <span class="svc-name">Board 1 · sensors</span>
+            <span class="svc-meta">
+              <span id="b1Text">Board 1 …</span>
+              <span class="sep">·</span>
+              <span>fw <strong id="fw1Row">—</strong></span>
+            </span>
+          </div>
+          <div class="bars" id="barsB1" aria-hidden="true"></div>
+        </div>
+
+        <div class="svc-row">
+          <div class="svc-head">
+            <span class="dot" id="aiDot" aria-hidden="true"></span>
+            <span class="svc-name">AI decision</span>
+            <span class="svc-meta"><span id="aiText">AI —</span></span>
+          </div>
+          <div class="bars" id="barsAi" aria-hidden="true"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="activity">
+      <div class="sec-head">
+        <h2>Activity</h2>
+        <span class="hint" id="age">waiting for telemetry…</span>
+      </div>
+
+      <div class="card">
+        <div id="log" role="log" aria-live="polite"></div>
+        <p id="authNote">Viewing and commands need the gateway login; commands are relayed to Board 2 over one
+          outbound WebSocket. Telemetry is shown as it arrives.</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="sparkTip" role="status"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 const OFFLINE_MS = 15000;
-const TOKEN_KEY = "esp32gwToken";
+// Charts retain 30 min of timestamped samples (telemetry is ~1 Hz, health
+// pushes are 1 s); the History window picks how much of that is on screen, so
+// a value stays readable long after the old 30-sample window scrolled it away.
+const HISTORY_MS = 30 * 60 * 1000;
+const HISTORY_MAX = 1800;
+const HEALTH_BUCKETS = 60;
+let windowMs = 5 * 60 * 1000;
 
 let ws = null;
+// Until /health says otherwise, assume login mode (it only gates the
+// Log out button now; the viewer carries no token in either mode).
+let authOn = true;
 let lastTelemetryAt = 0;
 let lastCaps = "";
 let lastMode = "";
 let pendingSince = 0;
 let board2Online = false;
+let board1Online = false;
+let aiState = 0;
+let retryDelay = 2000;
+let lastSpeedInput = 0;
+
+// One entry per sparkline tile. The key is both the telemetry field name and
+// the history key, so a seeded gateway history sample feeds every chart.
+const SPARKS = {
+  mq135:       { sel: ".spark.mq",    label: "Air · MQ-135", unit: "",     digits: 0 },
+  mqScore:     { sel: ".spark.score", label: "Air score",    unit: "",     digits: 0 },
+  soundDb:     { sel: ".spark.sound", label: "Sound",        unit: " dB", digits: 1 },
+  fanPercent:  { sel: ".spark.fan",   label: "Fan",          unit: " %",  digits: 0 },
+  temperature: { sel: ".spark.temp",  label: "Temperature",  unit: " °C", digits: 1 },
+  humidity:    { sel: ".spark.hum",   label: "Humidity",     unit: " %",  digits: 1 },
+  lux:         { sel: ".spark.lux",   label: "Light",        unit: " lx", digits: 0 },
+};
+const hist = {};
+for (const k of Object.keys(SPARKS)) hist[k] = [];
+const series = { gw: [], b2: [], b1: [], ai: [] };
+const HEALTH_EL = { gw: "barsGw", b2: "barsB2", b1: "barsB1", ai: "barsAi" };
+const hover = {}; // spark key -> { t, x, y }: the sample pinned under the pointer
+let tipKey = null; // which chart's read-out the shared tooltip is showing
+let barHover = null; // health row -> { key, t, x, y }: bucket pinned under the pointer
+const HEALTH_LABEL = { gw: "Gateway", b2: "Board 2 · hub", b1: "Board 1 · sensors", ai: "AI decision" };
 
 function logLine(text) {
   const el = $("log");
@@ -209,7 +668,7 @@ function logLine(text) {
 
 function setDot(id, state) {
   const el = $(id);
-  el.className = "dot" + (state ? " " + state : "");
+  if (el) el.className = "dot" + (state ? " " + state : "");
 }
 
 // One firmware badge per board: "—" means unknown or that board is offline.
@@ -220,17 +679,8 @@ function setFw(board, value) {
 function fmt(v, digits, unit) {
   if (v === null || v === undefined || v === "") return "—";
   const n = Number(v);
-  if (Number.isNaN(n)) return String(v);
+  if (!Number.isFinite(n)) return String(v);
   return n.toFixed(digits) + (unit || "");
-}
-
-function setTokenState() {
-  const saved = localStorage.getItem(TOKEN_KEY) || "";
-  $("token").value = saved;
-  $("tokenState").textContent = saved
-    ? "token saved in this browser"
-    : "no token saved — commands will be ignored";
-  return saved;
 }
 
 function sendCmd(body, op) {
@@ -238,12 +688,13 @@ function sendCmd(body, op) {
     logLine("not connected to gateway");
     return;
   }
-  const token = localStorage.getItem(TOKEN_KEY) || "";
   const kind = op || "fan";
-  const msg = Object.assign({ type: "cmd", op: kind, token }, body);
+  // No token field, ever: the signed-in session authenticates this socket.
+  // (A legacy auth-off gateway drops browser cmds — init() says so out loud.)
+  const msg = Object.assign({ type: "cmd", op: kind }, body);
   ws.send(JSON.stringify(msg));
   pendingSince = Date.now();
-  logLine("→ " + kind + " " + JSON.stringify(Object.assign({}, body, { token: token ? "***" : "" })));
+  logLine("→ " + kind + " " + JSON.stringify(body));
 }
 
 // The OTA check rides the same socket as the fan cmds: board2 polls its host
@@ -260,7 +711,10 @@ function applyMode(mode) {
   lastMode = mode || "";
   for (const m of ["auto", "ai", "manual", "turbo"]) {
     const btn = $(m + "Btn");
-    if (btn) btn.classList.toggle("active", lastMode === m);
+    if (!btn) continue;
+    const on = lastMode === m;
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
   }
   if (lastMode === "turbo") {
     $("fanMode").textContent = "TURBO";
@@ -272,6 +726,8 @@ function setOffline(isOffline) {
   $("tiles").classList.toggle("stale", isOffline);
   setDot("boardDot", isOffline ? "bad" : "ok");
   $("boardText").textContent = isOffline ? "Board 2 offline" : "Board 2 online";
+  $("liveChip").classList.toggle("down", isOffline);
+  $("liveText").textContent = isOffline ? "Offline" : "Live";
   otaOnline(!isOffline);
   if (isOffline) {
     // A rolled-back / powered-off board must not leave last cycle's buttons up.
@@ -281,6 +737,317 @@ function setOffline(isOffline) {
     setDot("aiDot", "");
     $("aiText").textContent = "AI —";
   }
+}
+
+/* ---------- charts: timestamped history, time window, hover read-back ---------- */
+function fmtClock(t) {
+  return new Date(t).toLocaleTimeString();
+}
+
+// Append one sample and drop whatever fell out of the retained history.
+function pushSample(arr, t, v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isFinite(t)) return;
+  arr.push({ t, v: n });
+  while (arr.length && t - arr[0].t > HISTORY_MS) arr.shift();
+  while (arr.length > HISTORY_MAX) arr.shift();
+}
+
+function prune(arr) {
+  if (!arr.length) return;
+  const now = arr[arr.length - 1].t;
+  while (arr.length && now - arr[0].t > HISTORY_MS) arr.shift();
+  while (arr.length > HISTORY_MAX) arr.shift();
+}
+
+// The slice a chart shows: the newest windowMs of samples — or everything
+// retained while that span is still shorter than the window, so a board that
+// just started fills the tile instead of hugging the right edge.
+function viewWindow(arr) {
+  if (!arr.length) return null;
+  const end = arr[arr.length - 1].t;
+  return { start: Math.max(arr[0].t, end - windowMs), end };
+}
+
+function nearestSample(arr, target) {
+  let best = null, bd = Infinity;
+  for (const s of arr) {
+    const d = Math.abs(s.t - target);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+
+// Crosshair + tooltip for the sample pinned under the pointer. Recomputed on
+// every redraw, so the read-out tracks its sample as the window slides.
+function showHover(key) {
+  const tip = $("sparkTip");
+  const svg = document.querySelector(SPARKS[key].sel + " svg");
+  const line = svg ? svg.querySelector("line.hover") : null;
+  const h = hover[key];
+  const w = h ? viewWindow(hist[key]) : null;
+  const s = w ? nearestSample(hist[key], h.t) : null;
+  if (!h || !s || !line) {
+    // Only the chart that owns the tooltip may hide it: redraws of the other
+    // charts (every telemetry frame) pass through here too.
+    if (tipKey === key) {
+      tip.classList.remove("show");
+      tipKey = null;
+    }
+    if (line) line.setAttribute("class", "hover");
+    return;
+  }
+  tipKey = key;
+  const x = ((s.t - w.start) / Math.max(1, w.end - w.start)) * 100;
+  line.setAttribute("x1", x.toFixed(2));
+  line.setAttribute("x2", x.toFixed(2));
+  line.setAttribute("class", "hover on");
+  const c = SPARKS[key];
+  tip.textContent = `${c.label} · ${fmtClock(s.t)} · ${fmt(s.v, c.digits, c.unit)}`;
+  tip.classList.add("show");
+  tip.style.left = (h.x > window.innerWidth - 190 ? h.x - 175 : h.x + 14) + "px";
+  tip.style.top = Math.max(8, h.y - 40) + "px";
+}
+
+function drawSpark(key) {
+  const svg = document.querySelector(SPARKS[key].sel + " svg");
+  if (!svg) return;
+  const line = svg.querySelector("path.line");
+  const area = svg.querySelector("path.area");
+  const hl = svg.querySelector("line.hover");
+  if (hl && !hover[key]) hl.setAttribute("class", "hover");
+  const arr = hist[key], w = viewWindow(arr);
+  if (!w || arr.length < 2) {
+    line.setAttribute("d", "");
+    area.setAttribute("d", "");
+    showHover(key);
+    return;
+  }
+  // Normalise to the visible slice's own range, as before.
+  let min = Infinity, max = -Infinity;
+  for (const s of arr) {
+    if (s.t < w.start) continue;
+    if (s.v < min) min = s.v;
+    if (s.v > max) max = s.v;
+  }
+  const span = max - min || 1;
+  const W = 100, H = 34;
+  // Stride down to ~tile resolution; min/max above still use every sample.
+  const slice = arr.filter((s) => s.t >= w.start);
+  const stride = Math.max(1, Math.ceil(slice.length / 360));
+  const pt = (s) =>
+    ((s.t - w.start) / Math.max(1, w.end - w.start)) * W + " " +
+    (H - 3 - ((s.v - min) / span) * (H - 9)).toFixed(2);
+  let d = "";
+  for (let i = 0; i < slice.length; i += stride) d += (d ? "L" : "M") + pt(slice[i]) + " ";
+  if ((slice.length - 1) % stride !== 0) d += "L" + pt(slice[slice.length - 1]) + " ";
+  d = d.trim();
+  line.setAttribute("d", d);
+  area.setAttribute("d", d + ` L${W} ${H} L0 ${H} Z`);
+  showHover(key);
+}
+
+// Health bars: HEALTH_BUCKETS columns over the visible window. A column is
+// the worst state inside it, so a brief dropout stays visible long after it
+// passes. The read-out goes through the shared fixed tooltip (not a native
+// title): the bars are rebuilt every second, which would destroy the hovered
+// element — and its native tooltip — before it ever appears.
+function showBarHover(key, buckets, w) {
+  const tip = $("sparkTip");
+  if (!barHover || barHover.key !== key || !w || !buckets.length) {
+    if (tipKey === "bar:" + key) {
+      tip.classList.remove("show");
+      tipKey = null;
+    }
+    return;
+  }
+  const spanMs = Math.max(1, w.end - w.start);
+  let i = Math.floor(((barHover.t - w.start) / spanMs) * HEALTH_BUCKETS);
+  i = Math.min(HEALTH_BUCKETS - 1, Math.max(0, i));
+  const b = buckets[i];
+  const t0 = fmtClock(w.start + (i * spanMs) / HEALTH_BUCKETS);
+  const t1 = fmtClock(w.start + ((i + 1) * spanMs) / HEALTH_BUCKETS);
+  const parts = [];
+  if (b.ok) parts.push(`ok ${b.ok}s`);
+  if (b.warn) parts.push(`warn ${b.warn}s`);
+  if (b.bad) parts.push(`bad ${b.bad}s`);
+  tipKey = "bar:" + key;
+  tip.textContent =
+    `${HEALTH_LABEL[key]} · ${t0}–${t1} · ${parts.length ? parts.join(" · ") : "no samples"}`;
+  tip.classList.add("show");
+  tip.style.left = (barHover.x > window.innerWidth - 250 ? barHover.x - 235 : barHover.x + 14) + "px";
+  tip.style.top = Math.max(8, barHover.y - 40) + "px";
+}
+
+function drawBars(key) {
+  const el = $(HEALTH_EL[key]);
+  if (!el) return;
+  const arr = series[key], w = viewWindow(arr);
+  if (!w) { el.innerHTML = ""; showBarHover(key, [], null); return; }
+  const spanMs = Math.max(1, w.end - w.start);
+  const buckets = Array.from({ length: HEALTH_BUCKETS }, () => ({ ok: 0, warn: 0, bad: 0 }));
+  for (const s of arr) {
+    if (s.t < w.start) continue;
+    let i = Math.floor(((s.t - w.start) / spanMs) * HEALTH_BUCKETS);
+    if (i >= HEALTH_BUCKETS) i = HEALTH_BUCKETS - 1;
+    buckets[i][s.v === 1 ? "ok" : s.v === 0.5 ? "warn" : "bad"]++;
+  }
+  let html = "";
+  for (let i = 0; i < HEALTH_BUCKETS; i++) {
+    const b = buckets[i];
+    if (!b.ok && !b.warn && !b.bad) { html += "<i></i>"; continue; }
+    const cls = b.bad ? "bad" : b.warn ? "warn" : "ok";
+    html += `<i class="${cls}"></i>`;
+  }
+  el.innerHTML = html;
+  showBarHover(key, buckets, w);
+}
+
+function drawHealth() {
+  for (const k of Object.keys(HEALTH_EL)) drawBars(k);
+}
+
+function redrawCharts() {
+  for (const k of Object.keys(SPARKS)) drawSpark(k);
+  drawHealth();
+}
+
+// Pointer scrubbing (mouse + touch) and keyboard walking (arrows, shift = 10x).
+function bindSpark(key) {
+  const el = document.querySelector(SPARKS[key].sel);
+  if (!el) return;
+  el.tabIndex = 0;
+  el.setAttribute("aria-label", SPARKS[key].label + " history chart");
+  const move = (e) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width) return;
+    const arr = hist[key], w = viewWindow(arr);
+    if (!w) return;
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const s = nearestSample(arr, w.start + f * (w.end - w.start));
+    if (!s) return;
+    hover[key] = { t: s.t, x: e.clientX, y: e.clientY };
+    drawSpark(key);
+  };
+  const clear = () => { delete hover[key]; drawSpark(key); };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerdown", move);
+  el.addEventListener("pointerleave", clear);
+  el.addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") clear(); });
+  el.addEventListener("pointercancel", clear);
+  el.addEventListener("blur", clear);
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const arr = hist[key];
+    if (!arr.length) return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 10 : 1) * (e.key === "ArrowRight" ? 1 : -1);
+    let i = arr.length - 1;
+    if (hover[key]) {
+      const j = arr.findIndex((s) => s.t === hover[key].t);
+      if (j >= 0) i = j;
+    }
+    i = Math.min(arr.length - 1, Math.max(0, i + step));
+    const r = el.getBoundingClientRect(), w = viewWindow(arr);
+    const x = w && r.width
+      ? r.left + ((arr[i].t - w.start) / Math.max(1, w.end - w.start)) * r.width
+      : 0;
+    hover[key] = { t: arr[i].t, x, y: (r.top || 0) + 10 };
+    drawSpark(key);
+  });
+}
+for (const k of Object.keys(SPARKS)) bindSpark(k);
+
+// Health-bar scrubbing: delegate on the row container (the bucket elements
+// themselves are rebuilt every second) and anchor the read-out to a time.
+function bindBars(key) {
+  const el = $(HEALTH_EL[key]);
+  if (!el) return;
+  const move = (e) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width) return;
+    const w = viewWindow(series[key]);
+    if (!w) return;
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    barHover = { key, t: w.start + f * (w.end - w.start), x: e.clientX, y: e.clientY };
+    drawBars(key);
+  };
+  const clear = () => {
+    if (barHover && barHover.key === key) {
+      barHover = null;
+      drawBars(key);
+    }
+  };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerdown", move);
+  el.addEventListener("pointerleave", clear);
+  el.addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") clear(); });
+  el.addEventListener("pointercancel", clear);
+}
+for (const k of Object.keys(HEALTH_EL)) bindBars(k);
+
+// Same 0 / 0.5 / 1 encoding the health push below uses, read off a payload.
+function aiStateOf(t) {
+  if (t.aiDecision === "on" || t.aiDecision === "off") return 1;
+  if (t.aiDecision === "fallback") return 0.5;
+  if (t.fanDetail) return t.fanMode === "ai" ? 1 : 0;
+  return 0;
+}
+
+// The gateway sends its retained telemetry when a viewer (re)connects, so a
+// fresh page shows the last 30 min instead of starting empty. Samples carry
+// the gateway's clock; align the newest one to this browser's now so a skewed
+// clock can't shove the history into the future or the past. Samples at or
+// before what this page already has are skipped (reconnect overlap).
+function seedHistory(samples) {
+  if (!Array.isArray(samples) || !samples.length) return;
+  let cutoff = 0;
+  for (const arr of [...Object.values(hist), ...Object.values(series)]) {
+    if (arr.length) cutoff = Math.max(cutoff, arr[arr.length - 1].t);
+  }
+  const newest = Number(samples[samples.length - 1][0]);
+  const shift = Number.isFinite(newest) ? Date.now() - newest : 0;
+  for (const sample of samples) {
+    if (!Array.isArray(sample) || !sample[1] || typeof sample[1] !== "object") continue;
+    const at = Number(sample[0]) + shift;
+    if (!Number.isFinite(at) || (cutoff && at <= cutoff)) continue;
+    const t = sample[1];
+    for (const k of Object.keys(SPARKS)) pushSample(hist[k], at, t[k]);
+    // A recorded sample proves gateway + board2 were up at that moment;
+    // board1/AI state is read back from the payload itself.
+    pushSample(series.gw, at, 1);
+    pushSample(series.b2, at, 1);
+    pushSample(series.b1, at, t.board1Online ? 1 : 0);
+    pushSample(series.ai, at, aiStateOf(t));
+  }
+  for (const arr of [...Object.values(hist), ...Object.values(series)]) {
+    arr.sort((a, b) => a.t - b.t);
+    prune(arr);
+  }
+  redrawCharts();
+}
+
+/* ---------- state pushes: one timestamped slot per second ---------- */
+function pushBars() {
+  const gwUp = ws && ws.readyState === WebSocket.OPEN ? 1 : 0;
+  const fresh = lastTelemetryAt && Date.now() - lastTelemetryAt < 3000 ? 1 : 0;
+  const rows = {
+    gw: gwUp,
+    b2: fresh,
+    b1: board1Online ? 1 : 0,
+    ai: aiState,
+  };
+  const now = Date.now();
+  for (const k of Object.keys(rows)) pushSample(series[k], now, rows[k]);
+  drawHealth();
+}
+
+function renderAge() {
+  const el = $("age");
+  if (!el) return;
+  if (!lastTelemetryAt) { el.textContent = "waiting for telemetry…"; return; }
+  const s = Math.round((Date.now() - lastTelemetryAt) / 1000);
+  el.textContent = s < 2 ? "updated just now" : `updated ${s} s ago`;
 }
 
 function renderTelemetry(t) {
@@ -308,11 +1075,26 @@ function renderTelemetry(t) {
   $("pir").textContent = t.pir === null || t.pir === undefined ? "—" : (Number(t.pir) ? "MOTION" : "clear");
   $("lux").textContent = fmt(t.lux, 0, " lx");
 
+  for (const k of Object.keys(SPARKS)) {
+    pushSample(hist[k], lastTelemetryAt, t[k]);
+    drawSpark(k);
+  }
+
+  // Keep the slider honest when the board drives the speed, but never fight the
+  // operator while they are still dragging.
+  const fp = Number(t.fanPercent);
+  if (Number.isFinite(fp) && Date.now() - lastSpeedInput > 5000) {
+    $("speed").value = String(Math.round(fp));
+    $("speedLabel").textContent = Math.round(fp) + " %";
+  }
+
   const b1 = !!t.board1Online;
+  board1Online = b1;
   setDot("b1Dot", b1 ? "ok" : "warn");
   $("b1Text").textContent = b1 ? "Board 1 online" : "Board 1 offline";
 
   // AI badge: task 01 fields, absent on a threshold-only build.
+  aiState = aiStateOf(t);
   if (t.aiDecision === "on" || t.aiDecision === "off") {
     const pct = t.aiConfidence !== undefined ? ` · ${(Number(t.aiConfidence) * 100).toFixed(1)} %` : "";
     $("aiText").textContent = `AI · FAN_${String(t.aiDecision).toUpperCase()}${pct}`;
@@ -338,7 +1120,7 @@ function renderTelemetry(t) {
   }
   setFw(2, t.fw);
 
-  $("age").textContent = "last telemetry " + new Date(lastTelemetryAt).toLocaleTimeString();
+  renderAge();
 }
 
 function connect() {
@@ -346,16 +1128,25 @@ function connect() {
   ws = new WebSocket(`${proto}://${location.host}/ws/viewer`);
 
   ws.onopen = () => {
+    retryDelay = 2000;
     setDot("gwDot", "ok");
     $("gwText").textContent = "gateway connected";
     logLine("gateway connected");
   };
 
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
     setDot("gwDot", "bad");
+    if (ev && ev.code === 4001) {
+      // The server expires a socket when its session cookie runs out.
+      logLine("session expired — redirecting to login");
+      location.href = "/login";
+      return;
+    }
     $("gwText").textContent = "gateway lost";
-    logLine("gateway closed — retrying in 2 s");
-    setTimeout(connect, 2000);
+    const wait = retryDelay;
+    retryDelay = Math.min(Math.round(retryDelay * 1.6), 15000);
+    logLine(`gateway closed — retrying in ${Math.round(wait / 1000)} s`);
+    setTimeout(connect, wait);
   };
 
   ws.onerror = () => {
@@ -367,6 +1158,10 @@ function connect() {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
 
+    if (m.type === "history") {
+      seedHistory(m.samples);
+      return;
+    }
     if (m.type === "telemetry") {
       renderTelemetry(m);
       return;
@@ -376,6 +1171,7 @@ function connect() {
       $("boardText").textContent = m.board2 ? "Board 2 online" : "Board 2 offline";
       setDot("b1Dot", m.board1 ? "ok" : "warn");
       $("b1Text").textContent = m.board1 ? "Board 1 online" : "Board 1 offline";
+      board1Online = !!m.board1;
       setFw(2, m.board2 ? m.fw : "");
       setFw(1, m.board1 ? m.fw1 : "");
       otaOnline(!!m.board2);
@@ -408,6 +1204,7 @@ $("turboBtn").addEventListener("click", () => {
 });
 
 $("speed").addEventListener("input", () => {
+  lastSpeedInput = Date.now();
   $("speedLabel").textContent = $("speed").value + " %";
 });
 
@@ -415,21 +1212,63 @@ $("sendSpeed").addEventListener("click", () => {
   sendCmd({ speed: Number($("speed").value) });
 });
 
+// History window: every chart (sparklines + health bars) shows this much of
+// the retained 30 min; the samples underneath don't change, only the slice.
+document.querySelectorAll("button[data-window]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    windowMs = Number(btn.dataset.window);
+    document.querySelectorAll("button[data-window]").forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    redrawCharts();
+  });
+});
+
 $("otaBtn").addEventListener("click", () => {
-  if (!localStorage.getItem(TOKEN_KEY)) {
-    logLine("save the command token first");
-    return;
-  }
   sendCmd({}, "ota");
 });
 
-$("saveToken").addEventListener("click", () => {
-  const v = $("token").value.trim();
-  if (v) localStorage.setItem(TOKEN_KEY, v);
-  else localStorage.removeItem(TOKEN_KEY);
-  setTokenState();
-  logLine(v ? "token saved" : "token cleared");
+$("logoutBtn").addEventListener("click", async () => {
+  try { await fetch("/logout", { method: "POST" }); } catch {}
+  location.href = "/login";
 });
+
+// Manual reconnect: drop the socket without arming the backoff timer twice.
+$("reconnectBtn").addEventListener("click", () => {
+  if (ws) { ws.onclose = null; try { ws.close(); } catch {} }
+  retryDelay = 2000;
+  logLine("reconnecting…");
+  connect();
+});
+
+// Sidebar: scroll to a section and keep the active item in sync with the scroll.
+document.querySelectorAll(".nav a").forEach((a) => {
+  a.addEventListener("click", (e) => {
+    const id = a.getAttribute("href").slice(1);
+    const target = document.getElementById(id);
+    if (!target) return;
+    e.preventDefault();
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    document.querySelectorAll(".nav a").forEach((x) => x.classList.toggle("active", x === a));
+  });
+});
+
+if (typeof IntersectionObserver !== "undefined") {
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      document.querySelectorAll(".nav a").forEach((a) => {
+        a.classList.toggle("active", a.getAttribute("href") === "#" + entry.target.id);
+      });
+    }
+  }, { rootMargin: "-15% 0px -65% 0px" });
+  ["overview", "sensors", "control", "health", "activity"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) io.observe(el);
+  });
+}
 
 setInterval(() => {
   if (lastTelemetryAt && Date.now() - lastTelemetryAt > OFFLINE_MS) {
@@ -437,12 +1276,34 @@ setInterval(() => {
   }
   if (pendingSince && Date.now() - pendingSince > 4000) {
     pendingSince = 0;
-    logLine("no ack after 4 s — check the token");
+    logLine(board2Online ? "no ack after 4 s" : "no ack — Board 2 looks offline");
   }
+  renderAge();
+  pushBars();
 }, 1000);
 
-setTokenState();
-connect();
+// /health says which mode this gateway runs. The viewer is session-only now:
+// no token box in either mode, so against a legacy (auth-off) gateway browser
+// commands have no credential to ride — say that plainly instead of implying
+// they went through.
+function init() {
+  $("logoutBtn").style.display = authOn ? "" : "none";
+  if (!authOn) {
+    $("authNote").textContent =
+      "Gateway login is disabled (legacy mode): this page can view, but browser commands carry no session and will be ignored. Enable GW_AUTH_* on the gateway to control the fan from here.";
+    $("sessionNote").textContent =
+      "No signed-in session on this gateway — browser commands will be ignored.";
+    logLine("gateway login disabled — enable GW_AUTH_* to send commands from the browser");
+  }
+  drawHealth();
+  connect();
+}
+
+fetch("/health")
+  .then((r) => r.json())
+  .then((h) => { authOn = h.auth !== false; })
+  .catch(() => {})
+  .finally(init);
 </script>
 </body>
 </html>

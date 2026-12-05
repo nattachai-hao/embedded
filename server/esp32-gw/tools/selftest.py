@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Local protocol test for esp32-gw — no hardware, no tunnel.
 
-Starts app/main.py on 127.0.0.1:18091, then drives two fake boards and a fake
-viewer over real WebSockets and checks every rule task 02 owns:
+Starts app/main.py twice on 127.0.0.1 (18091 legacy, 18092 auth), then drives
+fake boards and fake viewers over real WebSockets.
 
-  * viewer page served, /health ok
+Legacy instance (no GW_AUTH_PASSWORD_HASH — must behave exactly as before):
+  * viewer page served, /health ok and auth:false
   * board2 hello + telemetry reach the viewer
+  * a viewer connecting late gets status, then the retained history frame
+    ([ts_ms, payload] samples), then the last-telemetry snapshot
   * correct token -> cmd forwarded (token stripped) -> board ack -> viewer
   * missing / wrong token -> cmd dropped, log line, no forward
   * malformed fan cmd -> ack ok:false error "bad fan cmd", no forward
@@ -14,6 +17,16 @@ viewer over real WebSockets and checks every rule task 02 owns:
   * board1 telemetry with missing fields -> ack "bad b1 fields", no relay
   * board1 telemetry with all fields -> relayed to board2 behind a src tag
   * board2 disconnect -> viewers get board2:false
+
+Auth instance (login enforced):
+  * no session: / -> 302 /login, WS upgrade -> 401
+  * wrong password -> generic message, never the submitted values
+  * correct login -> HttpOnly/SameSite cookie, / serves the viewer
+  * tampered and expired cookies -> 302 /login
+  * cookie-authed WS: token-less fan cmd forwarded, board ack relayed
+  * X-GW-Token header upgrade (no cookie) can send cmds; a wrong one gets 401
+  * cross-origin POST /login -> 403, matching Origin -> 303
+  * 10 failures -> 11th attempt in the window -> 429
 
 Usage: .venv/bin/python tools/selftest.py
 """
@@ -32,10 +45,16 @@ import aiohttp
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP = ROOT / "app" / "main.py"
+sys.path.insert(0, str(ROOT / "app"))
+
+from auth import SESSION_COOKIE, hash_password, sign_session  # noqa: E402
+
 TOKEN = "selftest-token-8f3c1d"
 PORT = 18091
-BASE = f"http://127.0.0.1:{PORT}"
-WS = f"ws://127.0.0.1:{PORT}"
+AUTH_PORT = 18092
+AUTH_EMAIL = "ops@example.test"
+AUTH_PASSWORD = "selftest-password-1f7a"
+SESSION_SECRET = "selftest-session-secret-9b2c"
 
 failures: list[str] = []
 checks = 0
@@ -66,7 +85,7 @@ async def expect(ws, pred, label: str, timeout: float = 2.0) -> dict:
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
-            raise AssertionError("timeout waiting for frame")
+            raise AssertionError(f"timeout waiting for frame ({label})")
         msg = await recv_json(ws, left)
         if pred(msg):
             return msg
@@ -86,10 +105,15 @@ def free_port(port: int) -> bool:
         return s.connect_ex(("127.0.0.1", port)) != 0
 
 
-async def wait_health(session: aiohttp.ClientSession, log_path: pathlib.Path) -> dict:
+def is_login_redirect(resp: aiohttp.ClientResponse) -> bool:
+    return resp.status in (302, 303) and resp.headers.get("Location") == "/login"
+
+
+async def wait_health(session: aiohttp.ClientSession, base: str,
+                      log_path: pathlib.Path) -> dict:
     for _ in range(80):
         try:
-            async with session.get(f"{BASE}/health") as r:
+            async with session.get(f"{base}/health") as r:
                 if r.status == 200:
                     return await r.json()
         except aiohttp.ClientError:
@@ -98,29 +122,33 @@ async def wait_health(session: aiohttp.ClientSession, log_path: pathlib.Path) ->
     raise SystemExit(f"gateway never became healthy; log:\n{log_path.read_text()}")
 
 
-async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
+async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
     async with aiohttp.ClientSession() as session:
-        health = await wait_health(session, log_path)
+        health = await wait_health(session, base, log_path)
         if health.get("status") == "ok" and health.get("board2") is False:
             ok("GET /health", json.dumps(health))
         else:
             bad("GET /health", json.dumps(health))
+        if health.get("auth") is False:
+            ok("/health reports auth:false (legacy)")
+        else:
+            bad("/health reports auth:false (legacy)", json.dumps(health))
 
-        async with session.get(f"{BASE}/") as r:
+        async with session.get(f"{base}/") as r:
             body = await r.text()
             if r.status == 200 and "ESP32 Remote Ops" in body and 'caps === "turbo"' in body:
                 ok("GET / serves the viewer page", f"{len(body)} bytes")
             else:
                 bad("GET / serves the viewer page", f"status={r.status}")
 
-        viewer = await session.ws_connect(f"{WS}/ws/viewer")
+        viewer = await session.ws_connect(f"{wsbase}/ws/viewer")
         status = await expect(viewer, lambda m: m.get("type") == "status", "viewer status on connect")
         if status.get("board2") is False and status.get("board1") is False:
             ok("viewer starts with both boards offline")
         else:
             bad("viewer starts with both boards offline", json.dumps(status))
 
-        board2 = await session.ws_connect(f"{WS}/ws/board2", protocols=["arduino"])
+        board2 = await session.ws_connect(f"{wsbase}/ws/board2", protocols=["arduino"])
         await board2.send_str(json.dumps({"type": "hello", "board": "board2", "fw": "2.0.0"}))
         status = await expect(viewer, lambda m: m.get("type") == "status" and m.get("fw") == "2.0.0",
                               "viewer sees board2 online with its fw")
@@ -141,6 +169,25 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
             ok("telemetry fields pass through unchanged")
         else:
             bad("telemetry fields pass through unchanged", json.dumps(got))
+
+        # --- late viewer: status, then retained history, then the snapshot ----
+        late = await session.ws_connect(f"{wsbase}/ws/viewer")
+        await expect(late, lambda m: m.get("type") == "status", "late viewer status")
+        hist = await expect(late, lambda m: m.get("type") == "history",
+                            "late viewer history on connect")
+        samples = hist.get("samples") or []
+        if (samples and isinstance(samples[-1][0], int)
+                and samples[-1][1].get("temperature") == 31.5):
+            ok("history carries [ts_ms, payload] samples", json.dumps(samples[-1])[:80])
+        else:
+            bad("history carries [ts_ms, payload] samples", json.dumps(hist)[:200])
+        snap = await expect(late, lambda m: m.get("type") == "telemetry",
+                            "late viewer snapshot after history")
+        if snap.get("temperature") == 31.5:
+            ok("snapshot follows history")
+        else:
+            bad("snapshot follows history", json.dumps(snap))
+        await late.close()
 
         # --- correct token: forwarded, token stripped, ack comes back ---------
         await viewer.send_str(json.dumps({"type": "cmd", "op": "fan", "speed": 70, "token": TOKEN}))
@@ -198,7 +245,7 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         await expect_silence(board2, "ota cmd without token is dropped", seconds=0.9)
 
         # --- board1 relay ----------------------------------------------------
-        board1 = await session.ws_connect(f"{WS}/ws/board1")
+        board1 = await session.ws_connect(f"{wsbase}/ws/board1")
         await board1.send_str(json.dumps({"type": "hello", "board": "board1", "fw": "1.0.0"}))
         status = await expect(viewer, lambda m: m.get("type") == "status" and m.get("board1") is True
                               and m.get("fw1") == "1.0.0", "viewer sees board1 online")
@@ -238,10 +285,7 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         ("cmd ignored from", "cmd ignored line logged"),
         ("missing token", "missing-token cause logged"),
         ("wrong token", "wrong-token cause logged"),
-        ("board2: false", "n/a"),
     ):
-        if needle == "board2: false":
-            continue
         if needle in log_text:
             ok(label)
         else:
@@ -250,6 +294,10 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         ok("forwarded cmd logged")
     else:
         bad("forwarded cmd logged", "log line not found")
+    if "AUTH DISABLED — legacy open-viewer mode" in log_text:
+        ok("legacy mode logs the AUTH DISABLED warning")
+    else:
+        bad("legacy mode logs the AUTH DISABLED warning", "log line not found")
 
     # aiohttp warns per connect when the client's only subprotocol is unknown;
     # accepting "arduino" must silence it (it reads as an error on stage).
@@ -264,36 +312,279 @@ async def run(proc: subprocess.Popen, log_path: pathlib.Path) -> None:
         ok("no traceback in server log")
 
 
+async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
+    # aiohttp's default jar drops cookies for an IP host; a browser does not.
+    # A jar-less client is used for the cookie probes that must not inherit login.
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as session, \
+            aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as raw:
+        health = await wait_health(session, base, log_path)
+        if health.get("status") == "ok" and health.get("auth") is True:
+            ok("/health reports auth:true", json.dumps(health))
+        else:
+            bad("/health reports auth:true", json.dumps(health))
+
+        async with raw.get(f"{base}/", allow_redirects=False) as r:
+            if is_login_redirect(r):
+                ok("GET / without session -> 302 /login", f"status={r.status}")
+            else:
+                bad("GET / without session -> 302 /login", f"status={r.status}")
+
+        async with raw.get(f"{base}/login") as r:
+            body = await r.text()
+            if r.status == 200 and 'name="password"' in body and 'method="post"' in body:
+                ok("GET /login serves the form")
+            else:
+                bad("GET /login serves the form", f"status={r.status}")
+
+        try:
+            await raw.ws_connect(f"{wsbase}/ws/viewer")
+        except aiohttp.WSServerHandshakeError as exc:
+            if exc.status == 401:
+                ok("WS /ws/viewer without session -> 401", str(exc.status))
+            else:
+                bad("WS /ws/viewer without session -> 401", str(exc.status))
+        else:
+            bad("WS /ws/viewer without session -> 401", "upgrade accepted")
+
+        # --- wrong password: one generic message ----------------------------
+        r = await raw.post(f"{base}/login", data={"email": AUTH_EMAIL, "password": "nope"},
+                           allow_redirects=False)
+        body = await r.text()
+        if (r.status == 401 and "wrong email or password" in body
+                and SESSION_COOKIE not in r.headers.get("Set-Cookie", "")):
+            ok("wrong password -> 401 generic message, no cookie")
+        else:
+            bad("wrong password -> 401 generic message, no cookie",
+                f"status={r.status} cookie={r.headers.get('Set-Cookie')}")
+
+        # --- correct login: cookie + viewer ---------------------------------
+        r = await session.post(f"{base}/login",
+                               data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                               allow_redirects=False)
+        cookie_header = r.headers.get("Set-Cookie", "")
+        if r.status == 303 and r.headers.get("Location") == "/":
+            ok("correct login -> 303 /")
+        else:
+            bad("correct login -> 303 /", f"status={r.status} location={r.headers.get('Location')}")
+
+        attrs = cookie_header.lower()
+        if (cookie_header and "httponly" in attrs and "samesite=lax" in attrs
+                and "max-age=2592000" in attrs and "secure" not in attrs):
+            ok("session cookie is HttpOnly, SameSite=Lax, 30 days, not Secure on the bench")
+        else:
+            bad("session cookie is HttpOnly, SameSite=Lax, 30 days, not Secure on the bench",
+                cookie_header)
+
+        cookie = r.cookies[SESSION_COOKIE].value if SESSION_COOKIE in r.cookies else ""
+
+        async with session.get(f"{base}/", allow_redirects=False) as r:
+            body = await r.text()
+            if r.status == 200 and "ESP32 Remote Ops" in body:
+                ok("GET / with session serves the viewer page", f"{len(body)} bytes")
+            else:
+                bad("GET / with session serves the viewer page", f"status={r.status}")
+
+        # --- tampered and expired cookies -----------------------------------
+        tampered = cookie[:-4] + ("aaaa" if not cookie.endswith("aaaa") else "bbbb")
+        async with raw.get(f"{base}/", cookies={SESSION_COOKIE: tampered},
+                           allow_redirects=False) as r:
+            if is_login_redirect(r):
+                ok("tampered cookie -> 302 /login", f"status={r.status}")
+            else:
+                bad("tampered cookie -> 302 /login", f"status={r.status}")
+
+        expired = sign_session(SESSION_SECRET, int(time.time()) - 60)
+        async with raw.get(f"{base}/", cookies={SESSION_COOKIE: expired},
+                           allow_redirects=False) as r:
+            if is_login_redirect(r):
+                ok("expired cookie -> 302 /login", f"status={r.status}")
+            else:
+                bad("expired cookie -> 302 /login", f"status={r.status}")
+
+        # --- cookie-authed WS: a token-less cmd is forwarded ----------------
+        board2 = await session.ws_connect(f"{wsbase}/ws/board2")
+        await board2.send_str(json.dumps({"type": "hello", "board": "board2", "fw": "2.0.0"}))
+        viewer = await session.ws_connect(f"{wsbase}/ws/viewer")   # jar carries the cookie
+        await expect(viewer, lambda m: m.get("type") == "status", "cookie viewer gets status")
+
+        await viewer.send_str(json.dumps({"type": "cmd", "op": "fan", "speed": 42}))
+        cmd = await expect(board2, lambda m: m.get("type") == "cmd", "cookie cmd forwarded")
+        if cmd.get("speed") == 42 and "token" not in cmd:
+            ok("token-less cmd on a cookie socket reaches the board")
+        else:
+            bad("token-less cmd on a cookie socket reaches the board", json.dumps(cmd))
+
+        await board2.send_str(json.dumps({"type": "ack", "op": "fan", "ok": True}))
+        ack = await expect(viewer, lambda m: m.get("type") == "ack", "cookie cmd ack relayed")
+        if ack.get("ok") is True:
+            ok("ack relayed back to the cookie viewer")
+        else:
+            bad("ack relayed back to the cookie viewer", json.dumps(ack))
+
+        # --- X-GW-Token header upgrade (no cookie) --------------------------
+        header_viewer = await raw.ws_connect(f"{wsbase}/ws/viewer",
+                                             headers={"X-GW-Token": TOKEN})
+        await expect(header_viewer, lambda m: m.get("type") == "status", "header viewer gets status")
+        await header_viewer.send_str(json.dumps({"type": "cmd", "op": "fan", "mode": "manual"}))
+        hcmd = await expect(board2, lambda m: m.get("type") == "cmd" and m.get("mode") == "manual",
+                            "header-auth cmd forwarded")
+        if hcmd.get("mode") == "manual":
+            ok("X-GW-Token upgrade can send cmds without a cookie")
+        else:
+            bad("X-GW-Token upgrade can send cmds without a cookie", json.dumps(hcmd))
+        await header_viewer.close()
+
+        try:
+            await raw.ws_connect(f"{wsbase}/ws/viewer", headers={"X-GW-Token": "nope"})
+        except aiohttp.WSServerHandshakeError as exc:
+            if exc.status == 401:
+                ok("WS /ws/viewer with a wrong X-GW-Token -> 401")
+            else:
+                bad("WS /ws/viewer with a wrong X-GW-Token -> 401", str(exc.status))
+        else:
+            bad("WS /ws/viewer with a wrong X-GW-Token -> 401", "upgrade accepted")
+
+        # --- Origin checks ---------------------------------------------------
+        r = await raw.post(f"{base}/login",
+                           data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                           headers={"Origin": "https://evil.example"}, allow_redirects=False)
+        if r.status == 403:
+            ok("cross-origin POST /login -> 403", f"status={r.status}")
+        else:
+            bad("cross-origin POST /login -> 403", f"status={r.status}")
+
+        r = await raw.post(f"{base}/login",
+                           data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                           headers={"Origin": base}, allow_redirects=False)
+        if r.status == 303:
+            ok("same-origin POST /login -> 303", f"status={r.status}")
+        else:
+            bad("same-origin POST /login -> 303", f"status={r.status}")
+
+        # Behind the tunnel (CF-Connecting-IP) the cookie must be Secure and the
+        # Origin header mandatory; the bench path above stays plain HTTP.
+        r = await raw.post(f"{base}/login",
+                           data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                           headers={"Origin": base, "CF-Connecting-IP": "198.51.100.9"},
+                           allow_redirects=False)
+        if r.status == 303 and "secure" in r.headers.get("Set-Cookie", "").lower():
+            ok("tunnel login sets a Secure cookie")
+        else:
+            bad("tunnel login sets a Secure cookie",
+                f"status={r.status} cookie={r.headers.get('Set-Cookie')}")
+
+        r = await raw.post(f"{base}/login",
+                           data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                           headers={"CF-Connecting-IP": "198.51.100.10"},
+                           allow_redirects=False)
+        if r.status == 403:
+            ok("tunnel POST /login without Origin -> 403", f"status={r.status}")
+        else:
+            bad("tunnel POST /login without Origin -> 403", f"status={r.status}")
+
+        # --- throttle: 10 failures then 429 ---------------------------------
+        statuses = []
+        for _ in range(10):
+            r = await raw.post(f"{base}/login", data={"email": AUTH_EMAIL, "password": "nope"},
+                               allow_redirects=False)
+            statuses.append(r.status)
+            await r.read()
+        r = await raw.post(f"{base}/login", data={"email": AUTH_EMAIL, "password": "nope"},
+                           allow_redirects=False)
+        if statuses == [401] * 10 and r.status == 429:
+            ok("10 failed logins counted, 11th in the window -> 429")
+        else:
+            bad("10 failed logins counted, 11th in the window -> 429",
+                f"first={statuses[:3]} last={r.status}")
+
+        # The right password must not walk through a throttle that is already on.
+        r = await raw.post(f"{base}/login",
+                           data={"email": AUTH_EMAIL, "password": AUTH_PASSWORD},
+                           allow_redirects=False)
+        if r.status == 429:
+            ok("throttle also covers a correct password in the same window")
+        else:
+            bad("throttle also covers a correct password in the same window", f"status={r.status}")
+
+        await viewer.close()
+        await board2.close()
+
+    await asyncio.sleep(0.3)
+    log_text = log_path.read_text()
+    for needle, label in (
+        ("failed login from", "failed login logged with the ip"),
+        ("login ok from", "successful login logged"),
+    ):
+        if needle in log_text:
+            ok(label)
+        else:
+            bad(label, "log line not found")
+    # Secrets and submitted values must never reach the log.
+    if AUTH_PASSWORD not in log_text and AUTH_EMAIL not in log_text:
+        ok("no email or password in the log")
+    else:
+        bad("no email or password in the log", "submitted value present")
+    if "Traceback" in log_text:
+        bad("no traceback in auth server log", "see log")
+    else:
+        ok("no traceback in auth server log")
+
+
+def spawn(port: int, extra_env: dict, log_file) -> subprocess.Popen:
+    env = dict(os.environ, GW_TOKEN=TOKEN, GW_PORT=str(port), GW_BIND="127.0.0.1")
+    env.update(extra_env)
+    return subprocess.Popen(
+        [sys.executable, str(APP)],
+        cwd=str(ROOT),
+        env=env,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def stop(proc: subprocess.Popen) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 def main() -> int:
-    if not free_port(PORT):
-        raise SystemExit(f"port {PORT} is already in use")
+    for port in (PORT, AUTH_PORT):
+        if not free_port(port):
+            raise SystemExit(f"port {port} is already in use")
     if not (ROOT / ".venv" / "bin" / "python").exists():
         print("note: run with the venv python (.venv/bin/python) or aiohttp must be importable")
 
-    env = dict(os.environ, GW_TOKEN=TOKEN, GW_PORT=str(PORT), GW_BIND="127.0.0.1")
-    fd, log_name = tempfile.mkstemp(prefix="esp32-gw-selftest-", suffix=".log")
-    os.close(fd)
-    log_path = pathlib.Path(log_name)
+    legacy_fd, legacy_name = tempfile.mkstemp(prefix="esp32-gw-selftest-legacy-", suffix=".log")
+    auth_fd, auth_name = tempfile.mkstemp(prefix="esp32-gw-selftest-auth-", suffix=".log")
+    os.close(legacy_fd)
+    os.close(auth_fd)
+    legacy_log = pathlib.Path(legacy_name)
+    auth_log = pathlib.Path(auth_name)
 
-    with log_path.open("w") as log_file:
-        proc = subprocess.Popen(
-            [sys.executable, str(APP)],
-            cwd=str(ROOT),
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            asyncio.run(run(proc, log_path))
-        finally:
-            proc.terminate()
+    # Explicit empties keep a developer's own .env from switching modes.
+    legacy_env = {"GW_AUTH_EMAIL": "", "GW_AUTH_PASSWORD_HASH": "", "GW_SESSION_SECRET": ""}
+    auth_env = {
+        "GW_AUTH_EMAIL": AUTH_EMAIL,
+        "GW_AUTH_PASSWORD_HASH": hash_password(AUTH_PASSWORD),
+        "GW_SESSION_SECRET": SESSION_SECRET,
+    }
+
+    for port, extra_env, runner, log_path in (
+        (PORT, legacy_env, run_legacy, legacy_log),
+        (AUTH_PORT, auth_env, run_auth, auth_log),
+    ):
+        with log_path.open("w") as log_file:
+            proc = spawn(port, extra_env, log_file)
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+                asyncio.run(runner(f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}", log_path))
+            finally:
+                stop(proc)
 
     print(f"\n{checks - len(failures)}/{checks} checks passed")
-    print(f"server log: {log_path}")
+    print(f"server logs: {legacy_log}\n             {auth_log}")
     if failures:
         print("failed: " + ", ".join(failures))
         return 1

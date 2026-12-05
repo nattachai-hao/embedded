@@ -1,30 +1,39 @@
 """esp32-gw — outbound WebSocket relay for the ESP32 env monitor.
 
 One public surface, reachable only through the Cloudflare tunnel:
-  GET  /            viewer page
+  GET  /            viewer page (login session required when auth is on)
+  GET  /login       login form          POST /login / POST /logout
   GET  /health      liveness for compose/audit
-  WS   /ws/viewer   browsers: telemetry down, fan + ota cmds up (token required)
+  WS   /ws/viewer   browsers: telemetry down, fan + ota cmds up
+                    (cookie session, or X-GW-Token for CLI tools)
   WS   /ws/board2   the hub: telemetry up, cmds down
   WS   /ws/board1   the sender: telemetry relayed to /ws/board2
 
-Viewing is open. Actuation needs GW_TOKEN, which lives in the .env next to
-compose.yaml and is never forwarded to a board.
+Auth is on when GW_AUTH_PASSWORD_HASH is set in the .env next to compose.yaml;
+unset, the gateway keeps the legacy open-viewer mode that still takes GW_TOKEN
+per cmd. GW_TOKEN is never forwarded to a board.
 """
 
 import asyncio
+import collections
 import hmac
 import json
 import logging
 import os
 import pathlib
+import time
+from html import escape
 from typing import Optional
 
 from aiohttp import WSMsgType, web
 
+from auth import (Auth, FAIL_DELAY_S, SESSION_COOKIE, SESSION_TTL_S, hash_format_ok,
+                  origin_ok, session_exp, sign_session)
 from notify import AlertState, NotifyEvent, WebhookNotifier
 
 HERE = pathlib.Path(__file__).resolve().parent
 VIEWER_FILE = HERE / "viewer.html"
+LOGIN_FILE = HERE / "login.html"
 
 BOARD_IDS = ("board1", "board2")
 B1_FIELDS = ("temperature", "humidity", "pir", "lux")
@@ -41,11 +50,33 @@ board_fw: dict[str, str] = {}
 viewers: set[web.WebSocketResponse] = set()
 last_telemetry: Optional[str] = None
 last_telemetry_at = 0.0
+# Board 2 telemetry is ~1 Hz, so this is the last ~30 min (in memory only,
+# gone on restart). A viewer that connects late gets it as one "history"
+# frame so its charts don't start empty — see ws_viewer / viewer.html.
+HISTORY_MAX = 1800
+telemetry_history: collections.deque = collections.deque(maxlen=HISTORY_MAX)
 GATEWAY_TOKEN = ""
 alerts = AlertState()
 notifier: Optional[WebhookNotifier] = None
+# Filled by main(); enabled=False keeps the legacy no-login behaviour.
+auth = Auth()
 
 log = logging.getLogger("esp32-gw")
+
+
+def client_ip(request: web.Request) -> str:
+    """Tunnel always sets CF-Connecting-IP; on the bench it is the socket peer."""
+    return request.headers.get("CF-Connecting-IP") or request.remote or "unknown"
+
+
+def behind_tunnel(request: web.Request) -> bool:
+    # Same signal drives the Secure cookie flag and the required Origin check.
+    return "CF-Connecting-IP" in request.headers
+
+
+def token_ok(candidate: object) -> bool:
+    return bool(candidate) and hmac.compare_digest(str(candidate).encode(),
+                                                   GATEWAY_TOKEN.encode())
 
 
 def fan_cmd_problem(msg: dict) -> str:
@@ -106,8 +137,70 @@ async def broadcast(text: str) -> None:
             viewers.discard(v)
 
 
-async def index(request: web.Request) -> web.FileResponse:
+def login_page(error: str = "") -> str:
+    return LOGIN_FILE.read_text().replace("<!--error-->", escape(error))
+
+
+def session_ok(request: web.Request) -> Optional[int]:
+    """Expiry of the request's session cookie, or None when absent/invalid."""
+    if not auth.enabled:
+        return None
+    return session_exp(auth.secret, request.cookies.get(SESSION_COOKIE, ""))
+
+
+async def index(request: web.Request) -> web.Response:
+    if auth.enabled and session_ok(request) is None:
+        raise web.HTTPFound("/login")
     return web.FileResponse(VIEWER_FILE, headers={"Cache-Control": "no-store"})
+
+
+async def login_get(request: web.Request) -> web.Response:
+    if not auth.enabled or session_ok(request) is not None:
+        raise web.HTTPFound("/")
+    return web.Response(text=login_page(), content_type="text/html",
+                        headers={"Cache-Control": "no-store"})
+
+
+async def login_post(request: web.Request) -> web.Response:
+    if not auth.enabled:
+        raise web.HTTPFound("/")
+    if not origin_ok(request.headers.get("Origin"), request.host, behind_tunnel(request)):
+        log.warning("login refused from %s: cross-origin", client_ip(request))
+        raise web.HTTPForbidden(text="cross-origin request")
+
+    ip = client_ip(request)
+    if auth.throttled(ip):
+        return web.Response(status=429, text=login_page("too many attempts — try again later"),
+                            content_type="text/html")
+
+    form = await request.post()
+    email = str(form.get("email", ""))
+    password = str(form.get("password", ""))
+    if not auth.check(email, password):
+        auth.note_failure(ip)
+        await asyncio.sleep(FAIL_DELAY_S)   # also flattens wrong-email vs wrong-password timing
+        # Never log the submitted email/password: this line is the whole record.
+        log.warning("failed login from %s", ip)
+        return web.Response(status=401, text=login_page("wrong email or password"),
+                            content_type="text/html")
+
+    auth.note_success(ip)
+    log.info("login ok from %s", ip)
+    resp = web.Response(status=303, headers={"Location": "/"})
+    resp.set_cookie(SESSION_COOKIE,
+                    sign_session(auth.secret, int(time.time()) + SESSION_TTL_S),
+                    max_age=SESSION_TTL_S, path="/", httponly=True, samesite="Lax",
+                    secure=behind_tunnel(request))
+    return resp
+
+
+async def logout_post(request: web.Request) -> web.Response:
+    if not origin_ok(request.headers.get("Origin"), request.host, behind_tunnel(request)):
+        raise web.HTTPForbidden(text="cross-origin request")
+    resp = web.Response(status=303, headers={"Location": "/login"})
+    resp.set_cookie(SESSION_COOKIE, "", max_age=0, path="/", httponly=True,
+                    samesite="Lax", secure=behind_tunnel(request))
+    return resp
 
 
 async def health(request: web.Request) -> web.Response:
@@ -116,6 +209,7 @@ async def health(request: web.Request) -> web.Response:
         age = round(asyncio.get_running_loop().time() - last_telemetry_at, 1)
     return web.json_response({
         "status": "ok",
+        "auth": auth.enabled,   # the viewer picks login vs legacy token box from this
         "board1": boards["board1"] is not None,
         "board2": boards["board2"] is not None,
         "viewers": len(viewers),
@@ -167,6 +261,7 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
                 if board_id == "board2":
                     last_telemetry = msg.data
                     last_telemetry_at = asyncio.get_running_loop().time()
+                    telemetry_history.append([int(time.time() * 1000), payload])
                     await broadcast(msg.data)
                     send_alerts(alerts.update(payload))
                     continue
@@ -203,14 +298,40 @@ async def ws_board(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
+async def _close_at(ws: web.WebSocketResponse, exp: int, peer: str) -> None:
+    """A session cookie is only checked on upgrade; expire a live socket too."""
+    try:
+        await asyncio.sleep(max(0.0, exp - time.time()))
+        log.info("viewer session expired for %s", peer)
+        await ws.close(code=4001, message=b"session expired")
+    except asyncio.CancelledError:
+        pass
+
+
 async def ws_viewer(request: web.Request) -> web.WebSocketResponse:
+    peer = client_ip(request)
+    exp = session_ok(request)
+    sock_auth = exp is not None
+    # Header credential is for CLI tools (a browser cannot set WS headers).
+    if not sock_auth and token_ok(request.headers.get("X-GW-Token")):
+        sock_auth = True
+    if auth.enabled and not sock_auth:
+        # Refuse before the upgrade so the browser sees a plain 401.
+        raise web.HTTPUnauthorized(text="login required")
+
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
     viewers.add(ws)
+    expiry = asyncio.create_task(_close_at(ws, exp, peer)) if exp is not None else None
 
-    peer = request.headers.get("CF-Connecting-IP", request.remote)
-    log.info("viewer connected from %s (%d open)", peer, len(viewers))
+    log.info("viewer connected from %s (%d open)%s", peer, len(viewers),
+             "" if sock_auth else " [legacy: per-cmd token]")
     await ws.send_str(json_text(status_payload()))
+    if telemetry_history:
+        await ws.send_str(json_text({
+            "type": "history",
+            "samples": list(telemetry_history),
+        }))
     if last_telemetry:
         await ws.send_str(last_telemetry)
 
@@ -226,7 +347,9 @@ async def ws_viewer(request: web.Request) -> web.WebSocketResponse:
                 continue
 
             token = payload.get("token")
-            if not token or not hmac.compare_digest(str(token), GATEWAY_TOKEN):
+            # An authenticated socket needs no per-cmd token; legacy mode and
+            # CLI tools without the header still use the GW_TOKEN path.
+            if not sock_auth and not token_ok(token):
                 # Silent by design: no ack, no detail an unauthenticated peer could use.
                 log.warning("cmd ignored from %s: %s token",
                             peer, "missing" if not token else "wrong")
@@ -251,6 +374,8 @@ async def ws_viewer(request: web.Request) -> web.WebSocketResponse:
             await hub.send_str(json_text(forward))
             log.info("cmd forwarded: %s", json_text(forward))
     finally:
+        if expiry is not None:
+            expiry.cancel()
         viewers.discard(ws)
         log.info("viewer disconnected (%d open)", len(viewers))
 
@@ -265,6 +390,9 @@ async def close_notifier(app: web.Application) -> None:
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/login", login_get)
+    app.router.add_post("/login", login_post)
+    app.router.add_post("/logout", logout_post)
     app.router.add_get("/health", health)
     app.router.add_get("/ws/viewer", ws_viewer)
     app.router.add_get("/ws/{board}", ws_board)
@@ -285,7 +413,7 @@ def load_dotenv(path: pathlib.Path) -> None:
 
 
 def main() -> None:
-    global GATEWAY_TOKEN, notifier
+    global GATEWAY_TOKEN, notifier, auth
     load_dotenv(HERE.parent / ".env")
     logging.basicConfig(
         level=os.environ.get("GW_LOG_LEVEL", "INFO").upper(),
@@ -294,6 +422,26 @@ def main() -> None:
     GATEWAY_TOKEN = os.environ.get("GW_TOKEN", "").strip()
     if not GATEWAY_TOKEN:
         raise SystemExit("GW_TOKEN is empty: set it in the .env next to compose.yaml")
+
+    # Fail closed: a hash with no id/secret would lock everyone out silently.
+    auth = Auth(
+        email=os.environ.get("GW_AUTH_EMAIL", "").strip(),
+        password_hash=os.environ.get("GW_AUTH_PASSWORD_HASH", "").strip(),
+        secret=os.environ.get("GW_SESSION_SECRET", "").strip(),
+    )
+    if auth.enabled:
+        missing = [name for name, value in (("GW_AUTH_EMAIL", auth.email),
+                                            ("GW_SESSION_SECRET", auth.secret)) if not value]
+        if missing:
+            raise SystemExit(f"GW_AUTH_PASSWORD_HASH is set but {', '.join(missing)} is "
+                             "missing: refusing to start")
+        if not hash_format_ok(auth.password_hash):
+            raise SystemExit("GW_AUTH_PASSWORD_HASH is not scrypt$N$r$p$salt$hash: "
+                             "generate it with python3 app/hash_password.py")
+        log.info("viewer login enabled")
+    else:
+        log.warning("AUTH DISABLED — legacy open-viewer mode (set GW_AUTH_PASSWORD_HASH "
+                    "to require login)")
 
     # Unset webhook = notifications are a no-op, so an existing install keeps
     # working. The URL is a secret: WebhookNotifier never logs it.
