@@ -10,6 +10,9 @@ WiFiSecrets.h
 # Gateway token and other env secrets (server/esp32-gw/.env holds GW_TOKEN)
 .env
 
+# PlatformIO build artifacts (never commit; pio runs stay in temp dirs)
+.pio/
+
 # macOS Finder metadata
 .DS_Store
 
