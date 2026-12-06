@@ -351,6 +351,10 @@ setTimeout(() => {
     // ---- dedicated /settings page (login gateway): status, save, test, clear
     const ws1 = build(SETTINGS_HTML, true, { status: { configured: true, hint: "…abcd" } });
     const $s = (id) => ws1.document.getElementById(id);
+    const navLabels = (doc) => [...doc.querySelectorAll(".nav a")].map((a) => a.textContent.trim());
+    ok("settings sidebar matches the dashboard sidebar",
+       JSON.stringify(navLabels(ws1.document)) === JSON.stringify(navLabels(w.document)),
+       JSON.stringify(navLabels(ws1.document)));
     setTimeout(async () => {
       ok("settings page fetches webhook status",
          (ws1.__gets || []).includes("/settings/notify"), JSON.stringify(ws1.__gets || []));
