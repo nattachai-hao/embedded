@@ -31,6 +31,7 @@ def telemetry(state: dict) -> str:
         "mqScore": int(78 + 6 * math.sin(t / 7)),
         "mqLevel": "Good",
         "soundDb": round(38 + 5 * math.sin(t / 3), 1),
+        "soundDetected": math.sin(t / 2) > 0,
         "fanMode": fan_mode,
         "fanPercent": fan_pct,
         "board1Online": True,

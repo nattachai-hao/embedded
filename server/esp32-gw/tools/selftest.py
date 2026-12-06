@@ -159,7 +159,7 @@ async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
 
         telemetry = {
             "type": "telemetry", "mq135": 2450, "mqScore": 82, "mqLevel": "Good",
-            "soundDb": 41.2, "fanMode": "auto", "fanPercent": 0,
+            "soundDb": 41.2, "soundDetected": True, "fanMode": "auto", "fanPercent": 0,
             "board1Online": True, "temperature": 31.5, "humidity": 62.0,
             "pir": 1, "lux": 180.0, "fw": "2.0.0",
         }
@@ -177,7 +177,8 @@ async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
                             "late viewer history on connect")
         samples = hist.get("samples") or []
         if (samples and isinstance(samples[-1][0], int)
-                and samples[-1][1].get("temperature") == 31.5):
+                and samples[-1][1].get("temperature") == 31.5
+                and samples[-1][1].get("soundDetected") is True):
             ok("history carries [ts_ms, payload] samples", json.dumps(samples[-1])[:80])
         else:
             bad("history carries [ts_ms, payload] samples", json.dumps(hist)[:200])

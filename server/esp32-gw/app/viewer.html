@@ -437,7 +437,7 @@
             </svg>
           </div>
           <div class="value" id="soundDb">—</div>
-          <div class="sub">dB estimate</div>
+          <div class="sub" id="soundDo">dB estimate</div>
           <div class="spark sound"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
             <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
           </svg></div>
@@ -1058,6 +1058,10 @@ function renderTelemetry(t) {
   $("mqScore").textContent = t.mqScore ?? "—";
   $("mqLevel").textContent = t.mqLevel || "—";
   $("soundDb").textContent = fmt(t.soundDb, 1, " dB");
+  $("soundDo").textContent =
+    t.soundDetected === true || t.soundDetected === 1 ? "● above threshold"
+    : t.soundDetected === false || t.soundDetected === 0 ? "below threshold"
+    : "dB estimate";
   $("fanPercent").textContent = fmt(t.fanPercent, 0, " %");
 
   const mode = t.fanMode || "";

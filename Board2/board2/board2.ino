@@ -30,6 +30,14 @@
 #define MQ135_PIN 35
 #define SOUND_PIN 34
 
+// KY-037 DO (comparator threshold output) -> GPIO27.
+// 33 = fan, 34/35 = input-only ADC (no pull), so 27 is one of the few normal
+// pull-capable GPIOs left; it is not a strapping pin and not on the flash bus.
+#define SOUND_DO_PIN 27
+// Joy-IT reference: DO HIGH = mic level crosses the pot threshold. Some clones
+// invert; set to 0 after a live clap/LED check if this module reads the other way.
+#define SOUND_DO_ACTIVE_HIGH 1
+
 // ========================================
 // 3. MQ-135 CALIBRATION
 // ========================================
@@ -238,6 +246,8 @@ struct LocalSensorReadings {
   float soundDb = 0;
   int soundAdcMin = 0;
   int soundAdcMax = 0;
+  bool soundDetected = false;
+  bool soundDoRaw = false;
 };
 
 LocalSensorReadings latestLocalReadings;
@@ -332,6 +342,13 @@ LocalSensorReadings readLocalSensors() {
 
   readings.soundAdcMin = adcMin;
   readings.soundAdcMax = adcMax;
+
+  // ---------- KY-037 DO threshold ----------
+  const bool doRaw = digitalRead(SOUND_DO_PIN);
+
+  readings.soundDetected =
+    SOUND_DO_ACTIVE_HIGH ? doRaw : !doRaw;
+  readings.soundDoRaw = doRaw;
 
   // Remove DC bias
   double mean = sum / sampleCount;
@@ -594,7 +611,7 @@ static void serialTelemetry() {
   xSemaphoreGive(fanMutex);
 
   Serial.printf("[%6.1fs] fan %-6s %3d%% (duty %3u) | "
-                "MQ %4d score %3d %-8s | snd rms %5.1f db %5.1f | ",
+                "MQ %4d score %3d %-8s | snd rms %5.1f db %5.1f do %s | ",
                 millis() / 1000.0f,
                 fanModeName(mode),
                 applied,
@@ -603,7 +620,8 @@ static void serialTelemetry() {
                 readings.mqAirScore,
                 getAirQualityLevel(readings.mqAirScore),
                 readings.soundRms,
-                readings.soundDb);
+                readings.soundDb,
+                readings.soundDetected ? "HIT" : "idle");
 
   serialBoard1Line();
 }
@@ -633,12 +651,13 @@ static void serialStatus() {
     Serial.printf("manual request %d%%\n", manual);
   }
 
-  Serial.printf("MQ ADC %d  score %d (%s)  sound RMS %.2f  dB %.1f\n",
+  Serial.printf("MQ ADC %d  score %d (%s)  sound RMS %.2f  dB %.1f  DO %s\n",
                 readings.mq135Value,
                 readings.mqAirScore,
                 getAirQualityLevel(readings.mqAirScore),
                 readings.soundRms,
-                readings.soundDb);
+                readings.soundDb,
+                readings.soundDetected ? "HIT" : "idle");
 
   serialBoard1Line();
 }
@@ -934,6 +953,7 @@ void buildTelemetry(JsonDocument &doc) {
 
   doc["soundDb"] = readings.soundDb;
   doc["soundRms"] = readings.soundRms;
+  doc["soundDetected"] = readings.soundDetected;
 
   // Fan
   xSemaphoreTake(fanMutex, portMAX_DELAY);
@@ -1775,7 +1795,7 @@ h1 {
       --
     </div>
 
-    <div class="unit">
+    <div class="unit" id="soundDo">
       Estimated relative dB · Calibration required
     </div>
 
@@ -2397,6 +2417,8 @@ async function updateDashboard() {
     const sound = Number(data.soundDb);
 
     setText('sound',sound.toFixed(1) + ' dB');
+
+    setText('soundDo',data.soundDetected ? '● Above DO threshold' : 'Estimated relative dB · Calibration required');
 
     document.getElementById('soundBar').style.width =
       Math.min(100,Math.max(0,sound/120*100)) + '%';
@@ -3222,10 +3244,12 @@ void sensorTask(void *) {
 
     Serial.printf("MQ ADC: %d | Air Score: %d | Air Level: %s"
                   " | Sound RMS: %.2f | Sound dB (estimated): %.1f"
-                  " | Sound ADC Min: %d | Sound ADC Max: %d | Sound AO Avg: %u mV\n",
+                  " | Sound ADC Min: %d | Sound ADC Max: %d | Sound AO Avg: %u mV"
+                  " | Sound DO raw: %d (detected: %d)\n",
                   readings.mq135Value, readings.mqAirScore, getAirQualityLevel(readings.mqAirScore),
                   readings.soundRms, readings.soundDb,
-                  readings.soundAdcMin, readings.soundAdcMax, soundAoAverageMv);
+                  readings.soundAdcMin, readings.soundAdcMax, soundAoAverageMv,
+                  readings.soundDoRaw, readings.soundDetected);
 #endif
 
     xTaskDelayUntil(&lastWakeTime, sampleInterval);
@@ -3311,6 +3335,8 @@ void setup() {
   analogSetPinAttenuation(SOUND_PIN, ADC_0db);
   pinMode(MQ135_PIN, INPUT);
   pinMode(SOUND_PIN, INPUT);
+  // Defined idle level while DO is still unwired
+  pinMode(SOUND_DO_PIN, INPUT_PULLDOWN);
 
   localReadingsMutex = xSemaphoreCreateMutex();
   board1Mutex = xSemaphoreCreateMutex();

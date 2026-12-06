@@ -87,7 +87,7 @@ async def main() -> int:
         await wait_frame(viewer, lambda m: m.get("type") == "status" and m.get("board2") is True)
 
         telemetry = {"type": "telemetry", "mq135": 2450, "mqScore": 80, "mqLevel": "Good",
-                     "soundDb": 40.1, "fanMode": "auto", "fanPercent": 0,
+                     "soundDb": 40.1, "soundDetected": True, "fanMode": "auto", "fanPercent": 0,
                      "board1Online": False, "temperature": None, "humidity": None,
                      "pir": None, "lux": None, "fw": "2.0.0"}
         await board.send_str(json.dumps(telemetry))

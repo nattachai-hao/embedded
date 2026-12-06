@@ -66,6 +66,7 @@ const w = build(false);            // legacy gateway: auth:false from /health
 const $ = (id) => w.document.getElementById(id);
 const baseTelemetry = {
   type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good", soundDb: 41.2,
+  soundDetected: true,
   fanMode: "auto", fanPercent: 0, board1Online: true,
   temperature: 31.5, humidity: 62, pir: 1, lux: 180,
 };
@@ -83,6 +84,18 @@ setTimeout(() => {
   ok("firmware row shows 2.0.0", $("fw2Row").textContent === "2.0.0", $("fw2Row").textContent);
   ok("no caps -> TURBO hidden", $("turboBtn").style.display === "none", $("turboBtn").style.display);
   ok("temperature tile renders", $("temperature").textContent.startsWith("31.5"), $("temperature").textContent);
+  ok("sound tile shows above threshold", $("soundDo").textContent === "● above threshold", $("soundDo").textContent);
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: false });
+  ok("sound tile shows below threshold", $("soundDo").textContent === "below threshold", $("soundDo").textContent);
+  const { soundDetected: _drop, ...noSoundDo } = baseTelemetry;
+  w.__emit({ ...noSoundDo, fw: "2.0.0" });
+  ok("sound tile falls back without the field", $("soundDo").textContent === "dB estimate", $("soundDo").textContent);
+  // Some producers may ship 0/1 instead of booleans; the sub-line must read them too.
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 1 });
+  ok("sound tile reads numeric 1", $("soundDo").textContent === "● above threshold", $("soundDo").textContent);
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 0 });
+  ok("sound tile reads numeric 0", $("soundDo").textContent === "below threshold", $("soundDo").textContent);
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: true });
   ok("board1 dot online", $("b1Text").textContent === "Board 1 online", $("b1Text").textContent);
 
   // Each board's firmware is its own badge, sourced from that board's hello.
