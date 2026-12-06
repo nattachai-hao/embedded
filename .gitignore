@@ -19,6 +19,9 @@ server/esp32-gw/state/
 # PlatformIO build artifacts (never commit; pio runs stay in temp dirs)
 .pio/
 
+# The .ino→.cpp converter workaround builds into the sketch tree instead
+Board2/board2/build/
+
 # macOS Finder metadata
 .DS_Store
 
