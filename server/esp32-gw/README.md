@@ -320,7 +320,11 @@ Rules the code enforces:
   last 1800 samples ≈ 30 min at the board's 1 s cadence, memory only — a
   gateway restart starts empty). The viewer seeds its charts from it, so a
   reload or a second browser still shows the last 30 min; reconnect overlap
-  is deduped by timestamp. The History window (1m/5m/30m, default 5m) picks
+  is deduped by timestamp. Samples are absolute epoch ms from the gateway
+  clock; the viewer corrects only future skew (a gateway clock ahead of the
+  browser) and never shifts a stale block toward "now" — a board outage
+  leaves an honest gap instead of repainting old data as recent history.
+  The History window (1m/5m/30m, default 5m) picks
   how much of the retained span the sparklines and health bars display:
   hovering (or arrow-keying) a sparkline reads back the exact time + value
   of the nearest retained sample, and each health-bar bucket's tooltip

@@ -381,8 +381,91 @@ setTimeout(() => {
         ok("legacy settings page never fetches status",
            (ws0.__gets || []).length === 0, JSON.stringify(ws0.__gets || []));
 
-        console.log(`\n${checks - fails}/${checks} checks passed`);
-        process.exit(fails ? 1 : 0);
+        // ---- history replay: a stale retained block must not be painted as
+        // recent. board2 offline > 30 min leaves the gateway's retention with
+        // a hole; shifting it to "now" fabricated an AI outage that had
+        // actually ended long before (seen live 2026-12-06 13:37).
+        const wl = build(HTML, true);
+        const $l = (id) => wl.document.getElementById(id);
+        setTimeout(() => {
+          const gapMin = 53.5, tailMin = 6, blockMin = 30;
+          const newest = Date.now() - gapMin * 60000;
+          const stale = [];
+          for (let ms = newest - blockMin * 60000 + 1000; ms <= newest; ms += 1000) {
+            const age = (newest - ms) / 60000;
+            stale.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
+              mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+              aiDecision: age < tailMin ? "fallback" : "off", aiConfidence: 0.99,
+              board1Online: true, temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
+          }
+          wl.__emit({ type: "history", samples: stale });
+
+          const d = JSON.parse(wl.eval(`JSON.stringify({
+            n: series.ai.length, last: series.ai[series.ai.length - 1].t,
+            now: Date.now() })`));
+          ok("stale replay keeps true timestamps (newest stays ~53 min old)",
+             Math.abs(d.now - d.last - gapMin * 60000) < 5000,
+             `newest ${((d.now - d.last) / 60000).toFixed(1)} min old, want ${gapMin}`);
+
+          // Live data after the replay: the stale block is all >30 min old,
+          // so the sliding retention drops it and the row shows only real,
+          // current state — no amber carried to the live edge (under the old
+          // shift the whole row stayed warn).
+          wl.__emit({ ...baseTelemetry, fw: "2.1.0", aiDecision: "off", aiConfidence: 0.99 });
+          wl.eval("pushBars(); 0");
+          const bars = [...$l("barsAi").children];
+          const blanks = bars.filter((b) => !b.className).length;
+          const warnBars = bars.filter((b) => b.className === "warn").length;
+          const okBars = bars.filter((b) => b.className === "ok").length;
+          ok("stale block does not glue to the live edge (row not full)", blanks > 0,
+             `${blanks}/${bars.length} blank buckets`);
+          ok("no amber fabricated at the live edge",
+             warnBars === 0 && okBars >= 1, `warn ${warnBars}, ok ${okBars}`);
+
+          // A gateway clock ahead of the browser is still pulled back to now.
+          const wf = build(HTML, true);
+          setTimeout(() => {
+            const nf = Date.now() + 90000;
+            const fut = [];
+            for (let ms = nf - 60000; ms <= nf; ms += 1000) {
+              fut.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
+                mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+                aiDecision: "off", aiConfidence: 0.99, board1Online: true,
+                temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
+            }
+            wf.__emit({ type: "history", samples: fut });
+            const df = JSON.parse(wf.eval(`JSON.stringify({
+              last: series.ai[series.ai.length - 1].t, now: Date.now() })`));
+            ok("future-skewed replay is clamped to now",
+               Math.abs(df.now - df.last) < 1500,
+               `newest ${((df.now - df.last) / 1000).toFixed(1)}s from now`);
+
+            // A current replay still seeds and renders normally.
+            const wcur = build(HTML, true);
+            setTimeout(() => {
+              const nc = Date.now();
+              const cur = [];
+              for (let ms = nc - 120000; ms <= nc; ms += 1000) {
+                cur.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
+                  mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+                  aiDecision: "off", aiConfidence: 0.99, board1Online: true,
+                  temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
+              }
+              wcur.__emit({ type: "history", samples: cur });
+              const okBars = [...wcur.document.getElementById("barsAi").children]
+                .filter((b) => b.className === "ok").length;
+              ok("current replay still paints the row", okBars > 50,
+                 `${okBars}/60 ok buckets`);
+              ok("current replay never lands in the future",
+                 JSON.parse(wcur.eval(
+                   "JSON.stringify(series.ai[series.ai.length - 1].t)")) <= Date.now() + 50,
+                 "");
+
+              console.log(`\n${checks - fails}/${checks} checks passed`);
+              process.exit(fails ? 1 : 0);
+            }, 50);
+          }, 50);
+        }, 50);
       }, 100);
     }, 100);
   }, 100);

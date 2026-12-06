@@ -1007,9 +1007,12 @@ function aiStateOf(t) {
 
 // The gateway sends its retained telemetry when a viewer (re)connects, so a
 // fresh page shows the last 30 min instead of starting empty. Samples carry
-// the gateway's clock; align the newest one to this browser's now so a skewed
-// clock can't shove the history into the future or the past. Samples at or
-// before what this page already has are skipped (reconnect overlap).
+// the gateway's clock as absolute epoch ms. Only a clock that would land
+// samples in the FUTURE is corrected: a stale newest sample means the
+// retention has a hole (board offline), and shifting it to "now" would
+// repaint old data as recent — exactly what the health bars must not do.
+// Samples at or before what this page already has are skipped (reconnect
+// overlap).
 function seedHistory(samples) {
   if (!Array.isArray(samples) || !samples.length) return;
   let cutoff = 0;
@@ -1017,7 +1020,8 @@ function seedHistory(samples) {
     if (arr.length) cutoff = Math.max(cutoff, arr[arr.length - 1].t);
   }
   const newest = Number(samples[samples.length - 1][0]);
-  const shift = Number.isFinite(newest) ? Date.now() - newest : 0;
+  const skew = newest - Date.now();
+  const shift = Number.isFinite(newest) && skew > 0 ? -skew : 0;
   for (const sample of samples) {
     if (!Array.isArray(sample) || !sample[1] || typeof sample[1] !== "object") continue;
     const at = Number(sample[0]) + shift;
