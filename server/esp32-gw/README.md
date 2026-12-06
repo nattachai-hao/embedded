@@ -32,7 +32,7 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 | `compose.yaml` | loopback publish, healthcheck, log caps, env from `.env` |
 | `.env` | `GW_TOKEN` (+ `GW_AUTH_EMAIL`/`GW_AUTH_PASSWORD_HASH`/`GW_SESSION_SECRET` when login is on), 0600, never committed |
 | `.env.example` | shape of `.env` |
-| `tools/selftest.py` | protocol test, spawns two local instances — legacy + auth (52 checks) |
+| `tools/selftest.py` | protocol test, spawns two local instances — legacy + auth (79 checks) |
 | `tools/test_notify.py` | offline Discord test: fake endpoint, no aiohttp, no boards |
 | `tools/smoke.py` | same contract against an already-running gateway (local or tunnel) |
 | `tools/fake_board2.py` | bench board: hello + 1 s telemetry, applies fan cmds, acks |

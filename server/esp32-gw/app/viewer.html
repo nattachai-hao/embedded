@@ -189,7 +189,6 @@
   .spark.temp { color: #5aa9e6; }
   .spark.hum { color: #37c8a0; }
   .spark.score { color: #3ecf8e; }
-  .spark.sound { color: #a78bfa; }
   .spark.mq { color: #f08a4b; }
   .spark.fan { color: #a3a3a3; }
   /* Shared hover read-out for the sparklines; fixed so tile overflow can't clip it. */
@@ -447,10 +446,7 @@
             </svg>
           </div>
           <div class="value" id="soundDb">—</div>
-          <div class="sub" id="soundDo">—</div>
-          <div class="spark sound"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
-            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
-          </svg></div>
+          <div class="sub" id="soundDo">loudness flag · Board 2</div>
         </div>
 
         <div class="tile with-spark">
@@ -511,7 +507,7 @@
             </svg>
           </div>
           <div class="value" id="lux">—</div>
-          <div class="sub">digital DO · Board 1</div>
+          <div class="sub">on/off flag · Board 1</div>
         </div>
       </div>
     </section>
@@ -639,6 +635,9 @@ let authOn = true;
 let lastTelemetryAt = 0;
 let lastCaps = "";
 let lastMode = "";
+// p2p mV above which the sound headline takes the "loud" colour. Ambient room
+// noise on the bench reads 100–700 mV p2p; speech/clap crosses this.
+const SOUND_LOUD_MV = 800;
 let pendingSince = 0;
 let board2Online = false;
 let board1Online = false;
@@ -651,7 +650,6 @@ let lastSpeedInput = 0;
 const SPARKS = {
   mq135:       { sel: ".spark.mq",    label: "Air · MQ-135", unit: "",     digits: 0 },
   mqScore:     { sel: ".spark.score", label: "Air score",    unit: "",     digits: 0 },
-  soundDb:     { sel: ".spark.sound", label: "Sound",        unit: " dB", digits: 1 },
   fanPercent:  { sel: ".spark.fan",   label: "Fan",          unit: " %",  digits: 0 },
   temperature: { sel: ".spark.temp",  label: "Temperature",  unit: " °C", digits: 1 },
   humidity:    { sel: ".spark.hum",   label: "Humidity",     unit: " %",  digits: 1 },
@@ -1067,20 +1065,33 @@ function renderTelemetry(t) {
   $("mq135").textContent = t.mq135 ?? "—";
   $("mqScore").textContent = t.mqScore ?? "—";
   $("mqLevel").textContent = t.mqLevel || "—";
-  // Sound headline is the binary KY-037 DO state ("loud or not loud"); the dB
-  // estimate drops to the sub-line. Without the DO field (old firmware, old
-  // history frames) the dB value stays the headline, as before this change.
-  const loudOn = t.soundDetected === true || t.soundDetected === 1;
-  const loudOff = t.soundDetected === false || t.soundDetected === 0;
-  if (loudOn || loudOff) {
+  // Sound headline is the binary loudness flag the board computes (p2p wiggle
+  // vs its own threshold — same pattern as Board 1's light flag). Fallbacks:
+  // the DO field (older builds), then the raw p2p mV against the same
+  // threshold. No dB, no unit — the board owns the conversion.
+  const loudOn = t.soundLoud === true || t.soundLoud === 1
+              || (t.soundLoud === undefined
+                  && (t.soundDetected === true || t.soundDetected === 1));
+  const loudOff = t.soundLoud === false || t.soundLoud === 0
+               || (t.soundLoud === undefined
+                   && (t.soundDetected === false || t.soundDetected === 0));
+  if (!loudOn && !loudOff) {
+    const soundMv = Number(t.soundMv);
+    if (t.soundMv !== null && t.soundMv !== undefined && t.soundMv !== "" && Number.isFinite(soundMv)) {
+      $("soundDb").textContent = soundMv >= SOUND_LOUD_MV ? "LOUD" : "NOT LOUD";
+      $("soundDb").classList.toggle("loud", soundMv >= SOUND_LOUD_MV);
+      $("soundDb").classList.toggle("noloud", soundMv < SOUND_LOUD_MV);
+      $("soundDo").textContent = "loudness flag · Board 2";
+    } else {
+      $("soundDb").textContent = "—";
+      $("soundDb").classList.remove("loud", "noloud");
+      $("soundDo").textContent = "loudness flag · Board 2";
+    }
+  } else {
     $("soundDb").textContent = loudOn ? "LOUD" : "NOT LOUD";
     $("soundDb").classList.toggle("loud", loudOn);
     $("soundDb").classList.toggle("noloud", !loudOn);
-    $("soundDo").textContent = fmt(t.soundDb, 1, " dB est");
-  } else {
-    $("soundDb").textContent = fmt(t.soundDb, 1, " dB");
-    $("soundDb").classList.remove("loud", "noloud");
-    $("soundDo").textContent = t.soundDb === null || t.soundDb === undefined || t.soundDb === "" ? "—" : "dB est";
+    $("soundDo").textContent = "loudness flag · Board 2";
   }
   $("fanPercent").textContent = fmt(t.fanPercent, 0, " %");
 

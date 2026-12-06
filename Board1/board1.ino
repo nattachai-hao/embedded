@@ -74,15 +74,16 @@ const char* serverURL = "http://" BOARD2_LAN_IP "/api/sensors";
 #define DHT_TYPE DHT22
 #define PIR_PIN 26
 
-// Light sensor, digital output (module DO): S -> GPIO34, + -> 3.3V, - -> GND.
-// GPIO34 is input-only, so digitalRead is fine. The module's comparator drives
-// the pin to a fixed level per state — no ADC, no calibration constants.
+// Light sensor, analog output (module AO): S -> GPIO34, + -> 3V3, - -> GND.
+// GPIO34 is ADC1_CH6, input-only, no internal pull — usable with Wi-Fi on.
+// The module's DO comparator is ignored; we threshold the analog value
+// ourselves (LIGHT_HALF_MV). Anchors measured 2026-12-06 on the bench:
+// bright room ~1886 mV, covered/dark ~3165 mV — the ADC rises in the dark.
 const int LIGHT_PIN = 34;
-// Digital level that means "light detected". Most LDR comparator modules pull
-// DO LOW in the light (LDR resistance drops with brightness); flip this one
-// constant if a module reads the other way — verified against a known-bright
-// room after flashing.
-const int LIGHT_ON_LEVEL = LOW;
+const int LIGHT_BRIGHT_MV = 1886;  // measured bright-room anchor
+const int LIGHT_DARK_MV   = 3165;  // measured covered/dark anchor
+// Manual comparator: more than halfway to the dark anchor = dark (1).
+const int LIGHT_HALF_MV = (LIGHT_BRIGHT_MV + LIGHT_DARK_MV) / 2;
 
 // ===== PIR edge interrupt =====
 // The ISR only latches "a rising edge happened" + when. It never touches
@@ -104,7 +105,8 @@ struct Board1Readings {
   float temperature, humidity;
   bool  dhtOk;
   int   pir;
-  bool  lightOn;             // digital light sensor: true = light detected
+  bool  lightOn;             // true = light detected (analog below threshold)
+  int   lightMv;             // raw analog light reading, millivolts
   uint32_t seq;              // sensorTask bumps every sample, identical or not
 };
 Board1Readings latestReadings = {};
@@ -218,8 +220,10 @@ Board1Readings readSensors() {
   }
   r.pir = (motionLatched || digitalRead(PIR_PIN) == HIGH) ? 1 : 0;
 
-  // ===== อ่านแสง (digital DO) =====
-  r.lightOn = digitalRead(LIGHT_PIN) == LIGHT_ON_LEVEL;
+  // ===== อ่านแสง (analog AO, thresholded ourselves) =====
+  r.lightMv = analogReadMilliVolts(LIGHT_PIN);
+  bool dark = r.lightMv > LIGHT_HALF_MV;   // our own comparator: 1 = dark
+  r.lightOn = !dark;
 
   // ===== อ่าน DHT22 =====
   // Only read a sensor the boot probe actually found; see dhtPing().
@@ -242,7 +246,8 @@ Board1Readings readSensors() {
   Serial.println(r.pir ? "MOTION DETECTED" : "NO MOTION");
 
   Serial.print("Light: ");
-  Serial.println(r.lightOn ? "ON" : "OFF");
+  Serial.print(r.lightOn ? "ON" : "OFF");
+  Serial.printf(" (%d mV)\n", r.lightMv);
 
   // A dying data line returns frames that survive isnan (the bench saw 214 C),
   // so only a plausible reading replaces the last good sample. Gating the whole
@@ -630,6 +635,8 @@ void setup() {
                 dhtPresent ? "responding" : "NO RESPONSE - telemetry paused");
 
   pinMode(LIGHT_PIN, INPUT);
+  analogReadResolution(12);
+  analogSetPinAttenuation(LIGHT_PIN, ADC_11db);
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -645,7 +652,7 @@ void setup() {
   Serial.println(" (legacy POST as failover)");
 #endif
   Serial.println("PIR needs about 30-60 seconds to stabilize");
-  Serial.println("Light: GPIO34 digital DO | Light: ON/OFF");
+  Serial.println("Light: GPIO34 analog AO | Light: ON/OFF (mV)");
 
   // Final task split: sampling in sensorTask, pump+send in commTask, OTA in
   // otaTask. sensorTask first: it publishes the seq the others gate on.

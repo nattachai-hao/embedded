@@ -101,8 +101,8 @@ function build(html, authOn, opts = {}) {
 const w = build(HTML, false);            // legacy gateway: auth:false from /health
 const $ = (id) => w.document.getElementById(id);
 const baseTelemetry = {
-  type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good", soundDb: 41.2,
-  soundDetected: true,
+  type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good",
+  soundMv: 412, soundLoud: false, soundDetected: true,
   fanMode: "auto", fanPercent: 0, board1Online: true,
   temperature: 31.5, humidity: 62, pir: 1, lux: 1,
 };
@@ -151,37 +151,32 @@ setTimeout(() => {
   w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: false });
   ok("light tile reads boolean false as OFF", $("lux").textContent === "OFF", $("lux").textContent);
   w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: 1 });
-  // Sound headline: binary loud state from the KY-037 DO field.
-  ok("sound tile headline LOUD (true)", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
+  // Sound headline: the board's own loudness flag (0/1) — no dB, no unit.
+  w.__emit({ ...baseTelemetry, soundLoud: true });
+  ok("sound headline LOUD (flag 1)", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
   ok("LOUD headline is warm", $("soundDb").classList.contains("loud") && !$("soundDb").classList.contains("noloud"),
      $("soundDb").className);
-  ok("sub-line shows the dB estimate", $("soundDo").textContent === "41.2 dB est", $("soundDo").textContent);
-  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: false });
-  ok("sound tile headline NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
+  ok("sub-line names the flag source", $("soundDo").textContent === "loudness flag · Board 2", $("soundDo").textContent);
+  w.__emit({ ...baseTelemetry, soundLoud: false });
+  ok("sound headline NOT LOUD (flag 0)", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
   ok("NOT LOUD headline is dim", $("soundDb").classList.contains("noloud") && !$("soundDb").classList.contains("loud"),
      $("soundDb").className);
-  // Field absent (old firmware / history frames): dB stays the headline, sub describes it.
-  const { soundDetected: _drop, ...noSoundDo } = baseTelemetry;
-  w.__emit({ ...noSoundDo, fw: "2.0.0" });
-  ok("sound tile falls back to dB headline without the field",
-     $("soundDb").textContent === "41.2 dB", $("soundDb").textContent);
-  ok("fallback headline has no loud styling",
-     !$("soundDb").classList.contains("loud") && !$("soundDb").classList.contains("noloud"),
-     $("soundDb").className);
-  ok("fallback sub-line reads dB est", $("soundDo").textContent === "dB est", $("soundDo").textContent);
-  // Producers may ship 0/1 instead of booleans; the headline reads them too.
-  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 1 });
-  ok("sound tile reads numeric 1 as LOUD", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
-  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 0 });
-  ok("sound tile reads numeric 0 as NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
-  // No DO field and no dB either: dash placeholders in both slots.
-  w.__emit({ ...noSoundDo, fw: "2.0.0", soundDb: undefined });
-  ok("no field and no dB -> dash headline + sub",
-     $("soundDb").textContent === "—" && $("soundDo").textContent === "—",
+  // Older build without the flag: DO field still answers the headline.
+  const { soundLoud: _dropFlag, ...noSoundFlag } = baseTelemetry;
+  w.__emit({ ...noSoundFlag, fw: "2.0.0" });
+  ok("older build: DO true reads LOUD", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
+  w.__emit({ ...noSoundFlag, fw: "2.0.0", soundDetected: false });
+  ok("older build: DO false reads NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
+  // Neither flag present: the raw p2p mV is judged against the same threshold.
+  const { soundDetected: _drop, ...noSoundDo } = { ...baseTelemetry, soundLoud: undefined, soundDetected: undefined };
+  w.__emit({ ...noSoundDo, fw: "2.0.0", soundMv: 1200 });
+  ok("mV fallback: 1200 mV reads LOUD", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
+  w.__emit({ ...noSoundDo, fw: "2.0.0", soundMv: 412 });
+  ok("mV fallback: 412 mV reads NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
+  w.__emit({ ...noSoundDo, fw: "2.0.0", soundMv: undefined });
+  ok("no flags and no mV -> dashes in both slots",
+     $("soundDb").textContent === "—" && $("soundDo").textContent === "loudness flag · Board 2",
      $("soundDb").textContent + " / " + $("soundDo").textContent);
-  // NOT LOUD with no dB: headline still binary, sub takes the dash.
-  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: false, soundDb: undefined });
-  ok("NOT LOUD with no dB -> dash sub-line", $("soundDo").textContent === "—", $("soundDo").textContent);
   w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: true });
   ok("board1 dot online", $("b1Text").textContent === "Board 1 online", $("b1Text").textContent);
 
@@ -420,7 +415,7 @@ setTimeout(() => {
           for (let ms = newest - blockMin * 60000 + 1000; ms <= newest; ms += 1000) {
             const age = (newest - ms) / 60000;
             stale.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
-              mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+              mqLevel: "Good", soundMv: 243, soundLoud: false, fanMode: "auto", fanPercent: 0,
               aiDecision: age < tailMin ? "fallback" : "off", aiConfidence: 0.99,
               board1Online: true, temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
           }
@@ -455,7 +450,7 @@ setTimeout(() => {
             const fut = [];
             for (let ms = nf - 60000; ms <= nf; ms += 1000) {
               fut.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
-                mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+                mqLevel: "Good", soundMv: 243, soundLoud: false, fanMode: "auto", fanPercent: 0,
                 aiDecision: "off", aiConfidence: 0.99, board1Online: true,
                 temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
             }
@@ -473,7 +468,7 @@ setTimeout(() => {
               const cur = [];
               for (let ms = nc - 120000; ms <= nc; ms += 1000) {
                 cur.push([ms, { type: "telemetry", mq135: 1600, mqScore: 100,
-                  mqLevel: "Good", soundDb: 55, fanMode: "auto", fanPercent: 0,
+                  mqLevel: "Good", soundMv: 243, soundLoud: false, fanMode: "auto", fanPercent: 0,
                   aiDecision: "off", aiConfidence: 0.99, board1Online: true,
                   temperature: 24.8, humidity: 58, pir: 0, lux: 100 }]);
               }

@@ -30,7 +30,8 @@ def telemetry(state: dict) -> str:
         "mq135": int(2450 + 120 * math.sin(t / 9)),
         "mqScore": int(78 + 6 * math.sin(t / 7)),
         "mqLevel": "Good",
-        "soundDb": round(38 + 5 * math.sin(t / 3), 1),
+        "soundMv": round(400 + 60 * (1 + math.sin(t / 2))),  # p2p wiggle mV
+        "soundLoud": (400 + 60 * (1 + math.sin(t / 2))) >= 800,
         "soundDetected": math.sin(t / 2) > 0,
         "fanMode": fan_mode,
         "fanPercent": fan_pct,

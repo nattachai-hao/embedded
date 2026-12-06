@@ -30,7 +30,7 @@
 #define MQ135_PIN 35
 #define SOUND_PIN 34
 
-// KY-037 DO (comparator threshold output) -> GPIO27.
+// Sound AO (MAX4466 preamp out) -> GPIO34. DO (comparator threshold) -> GPIO27.
 // 33 = fan, 34/35 = input-only ADC (no pull), so 27 is one of the few normal
 // pull-capable GPIOs left; it is not a strapping pin and not on the flash bus.
 #define SOUND_DO_PIN 27
@@ -46,13 +46,6 @@
 
 const int MQ_CLEAN_BASELINE = 2450;
 const int MQ_POOR_LEVEL = 3500;
-
-// ========================================
-// 4. SOUND CALIBRATION
-// ========================================
-// เป็นค่า offset สำหรับการทดลอง
-// ไม่ใช่ค่า dB SPL ที่ผ่านการสอบเทียบ
-const float SOUND_CAL_OFFSET_DB = 20.0;
 
 // ========================================
 // 4B. REMOTE GATEWAY (outbound ops channel)
@@ -242,10 +235,8 @@ SemaphoreHandle_t fanMutex = nullptr;
 struct LocalSensorReadings {
   int mq135Value = 0;
   int mqAirScore = 100;
-  float soundRms = 0;
-  float soundDb = 0;
-  int soundAdcMin = 0;
-  int soundAdcMax = 0;
+  unsigned int soundMv = 0;  // loudness on GPIO34: peak-to-peak wiggle, mV
+  bool soundLoud = false;    // wire flag: soundMv past SOUND_LOUD_MV
   bool soundDetected = false;
   bool soundDoRaw = false;
 };
@@ -305,6 +296,10 @@ const char* getAirQualityLevel(int mqAirScore) {
 // ========================================
 // 9. READ LOCAL SENSORS
 // ========================================
+// p2p mV above which the sound flag reads LOUD. Ambient room noise on the
+// bench reads 100-700 mV p2p; speech/clap crosses this.
+const unsigned int SOUND_LOUD_MV = 800;
+
 LocalSensorReadings readLocalSensors() {
 
   LocalSensorReadings readings;
@@ -320,28 +315,31 @@ LocalSensorReadings readLocalSensors() {
   readings.mq135Value = total / 20;
   readings.mqAirScore = calculateAirQuality(readings.mq135Value);
 
-  // ---------- KY-037 ----------
-  const int sampleCount = 400;
+  // ---------- Sound loudness (peak-to-peak wiggle) ----------
+  // AO idles at its DC midpoint (~half the module supply); sound wiggles the
+  // voltage up and down around that midpoint. Loudness = max - min over one
+  // window — the multimeter AC-range idea. The midpoint itself is not the
+  // signal, so it is never averaged or reported here.
+  const unsigned long soundWindowMs = 20;  // ~6 cycles of a 300 Hz voice tone
 
-  double sum = 0;
-  double sumSquares = 0;
-  int adcMin = INT_MAX;
-  int adcMax = INT_MIN;
+  unsigned int minMv = 4095;
+  unsigned int maxMv = 0;
+  const unsigned long windowStart = millis();
 
-  for (int i = 0; i < sampleCount; i++) {
+  do {
+    const unsigned int mv = analogReadMilliVolts(SOUND_PIN);
+    if (mv < minMv) {
+      minMv = mv;
+    }
+    if (mv > maxMv) {
+      maxMv = mv;
+    }
+  } while (millis() - windowStart < soundWindowMs);
 
-    int value = analogRead(SOUND_PIN);
-
-    sum += value;
-    sumSquares += (double)value * value;
-    adcMin = min(adcMin, value);
-    adcMax = max(adcMax, value);
-
-    delayMicroseconds(200);
-  }
-
-  readings.soundAdcMin = adcMin;
-  readings.soundAdcMax = adcMax;
+  readings.soundMv = maxMv - minMv;
+  // The mV→loud conversion lives here in the firmware, like Board 1's light
+  // flag: the wire carries a plain 0/1, no unit for a viewer to mislabel.
+  readings.soundLoud = readings.soundMv >= SOUND_LOUD_MV;
 
   // ---------- KY-037 DO threshold ----------
   const bool doRaw = digitalRead(SOUND_DO_PIN);
@@ -349,26 +347,6 @@ LocalSensorReadings readLocalSensors() {
   readings.soundDetected =
     SOUND_DO_ACTIVE_HIGH ? doRaw : !doRaw;
   readings.soundDoRaw = doRaw;
-
-  // Remove DC bias
-  double mean = sum / sampleCount;
-
-  double variance =
-    (sumSquares / sampleCount) - (mean * mean);
-
-  if (variance < 0) {
-    variance = 0;
-  }
-
-  readings.soundRms = sqrt(variance);
-
-  // Estimated relative dB only
-  if (readings.soundRms > 0.1) {
-
-    readings.soundDb =
-      20.0 * log10(readings.soundRms) +
-      SOUND_CAL_OFFSET_DB;
-  }
 
   return readings;
 }
@@ -586,7 +564,7 @@ static void serialBoard1Line() {
   xSemaphoreGive(board1Mutex);
 
   if (online) {
-    Serial.printf("B1 %.1fC %.0f%%RH pir %d lux %.0f\n", t, h, pir, lux);
+    Serial.printf("B1 %.1fC %.0f%%RH pir %d light %d\n", t, h, pir, lux > 0.5f ? 1 : 0);
   }
   else {
     Serial.println(F("B1 offline"));
@@ -611,7 +589,7 @@ static void serialTelemetry() {
   xSemaphoreGive(fanMutex);
 
   Serial.printf("[%6.1fs] fan %-6s %3d%% (duty %3u) | "
-                "MQ %4d score %3d %-8s | snd rms %5.1f db %5.1f do %s | ",
+                "MQ %4d score %3d %-8s | snd %4u mV %s do %s | ",
                 millis() / 1000.0f,
                 fanModeName(mode),
                 applied,
@@ -619,8 +597,8 @@ static void serialTelemetry() {
                 readings.mq135Value,
                 readings.mqAirScore,
                 getAirQualityLevel(readings.mqAirScore),
-                readings.soundRms,
-                readings.soundDb,
+                readings.soundMv,
+                readings.soundLoud ? "LOUD" : "quiet",
                 readings.soundDetected ? "HIT" : "idle");
 
   serialBoard1Line();
@@ -651,12 +629,13 @@ static void serialStatus() {
     Serial.printf("manual request %d%%\n", manual);
   }
 
-  Serial.printf("MQ ADC %d  score %d (%s)  sound RMS %.2f  dB %.1f  DO %s\n",
+  Serial.printf("MQ ADC %d  score %d (%s)  sound p2p %u mV (>= %u loud: %s)  DO %s\n",
                 readings.mq135Value,
                 readings.mqAirScore,
                 getAirQualityLevel(readings.mqAirScore),
-                readings.soundRms,
-                readings.soundDb,
+                readings.soundMv,
+                SOUND_LOUD_MV,
+                readings.soundLoud ? "LOUD" : "quiet",
                 readings.soundDetected ? "HIT" : "idle");
 
   serialBoard1Line();
@@ -951,8 +930,8 @@ void buildTelemetry(JsonDocument &doc) {
   doc["mqScore"] = readings.mqAirScore;
   doc["mqLevel"] = getAirQualityLevel(readings.mqAirScore);
 
-  doc["soundDb"] = readings.soundDb;
-  doc["soundRms"] = readings.soundRms;
+  doc["soundMv"] = readings.soundMv;
+  doc["soundLoud"] = readings.soundLoud;
   doc["soundDetected"] = readings.soundDetected;
 
   // Fan
@@ -1784,7 +1763,7 @@ h1 {
     <div class="card-top">
 
       <div class="card-title">
-        KY-037 Sound Level
+        Sound Loudness
       </div>
 
       <div class="icon">🔊</div>
@@ -1796,11 +1775,7 @@ h1 {
     </div>
 
     <div class="unit" id="soundDo">
-      Estimated relative dB · Calibration required
-    </div>
-
-    <div class="meter">
-      <div class="meter-fill" id="soundBar"></div>
+      Loudness flag (p2p ≥ 800 mV)
     </div>
 
   </div>
@@ -1884,7 +1859,7 @@ h1 {
     <div class="card-top">
 
       <div class="card-title">
-        Light Intensity
+        Light
       </div>
 
       <div class="icon">☀️</div>
@@ -1896,7 +1871,7 @@ h1 {
     </div>
 
     <div class="unit">
-      Illuminance · Lux
+      On/off flag · Board 1
     </div>
 
   </div>
@@ -2414,14 +2389,9 @@ async function updateDashboard() {
 
     // ---------- SOUND ----------
 
-    const sound = Number(data.soundDb);
+    setText('sound', data.soundLoud ? 'LOUD' : 'NOT LOUD');
 
-    setText('sound',sound.toFixed(1) + ' dB');
-
-    setText('soundDo',data.soundDetected ? '● Above DO threshold' : 'Estimated relative dB · Calibration required');
-
-    document.getElementById('soundBar').style.width =
-      Math.min(100,Math.max(0,sound/120*100)) + '%';
+    setText('soundDo', data.soundDetected ? '● Above DO threshold' : 'Loudness flag (p2p ≥ 800 mV)');
 
     // ---------- FAN ----------
 
@@ -2500,7 +2470,8 @@ async function updateDashboard() {
       );
 
       setText('lux',
-        Number(data.lux).toFixed(1)
+        data.lux === null || data.lux === undefined ? '--'
+          : (data.lux ? 'ON' : 'OFF')
       );
 
       setText('board1Status','Board 1 Connected');
@@ -3231,24 +3202,11 @@ void sensorTask(void *) {
     xSemaphoreGive(localReadingsMutex);
 
 #if !FAN_SERIAL_TEST
-    const int voltageSampleCount = 16;
-    unsigned int voltageSumMv = 0;
-
-    for (int i = 0; i < voltageSampleCount; i++) {
-      voltageSumMv += analogReadMilliVolts(SOUND_PIN);
-      delayMicroseconds(1000);
-    }
-
-    const unsigned int soundAoAverageMv =
-      (voltageSumMv + voltageSampleCount / 2) / voltageSampleCount;
-
     Serial.printf("MQ ADC: %d | Air Score: %d | Air Level: %s"
-                  " | Sound RMS: %.2f | Sound dB (estimated): %.1f"
-                  " | Sound ADC Min: %d | Sound ADC Max: %d | Sound AO Avg: %u mV"
+                  " | Sound p2p mV: %u (loud flag %d)"
                   " | Sound DO raw: %d (detected: %d)\n",
                   readings.mq135Value, readings.mqAirScore, getAirQualityLevel(readings.mqAirScore),
-                  readings.soundRms, readings.soundDb,
-                  readings.soundAdcMin, readings.soundAdcMax, soundAoAverageMv,
+                  readings.soundMv, readings.soundLoud ? 1 : 0,
                   readings.soundDoRaw, readings.soundDetected);
 #endif
 
@@ -3332,7 +3290,9 @@ void setup() {
 
   analogReadResolution(12);
   analogSetPinAttenuation(MQ135_PIN, ADC_11db);
-  analogSetPinAttenuation(SOUND_PIN, ADC_0db);
+  // Full-range window: KY-037 AO idles near Vcc/2 (~1.6 V), which is above the
+  // ADC_0db window and would read as a constant pinned ~950 mV otherwise.
+  analogSetPinAttenuation(SOUND_PIN, ADC_11db);
   pinMode(MQ135_PIN, INPUT);
   pinMode(SOUND_PIN, INPUT);
   // Defined idle level while DO is still unwired

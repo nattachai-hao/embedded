@@ -198,7 +198,7 @@ async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
 
         telemetry = {
             "type": "telemetry", "mq135": 2450, "mqScore": 82, "mqLevel": "Good",
-            "soundDb": 41.2, "soundDetected": True, "fanMode": "auto", "fanPercent": 0,
+            "soundMv": 412, "soundLoud": False, "soundDetected": True, "fanMode": "auto", "fanPercent": 0,
             "board1Online": True, "temperature": 31.5, "humidity": 62.0,
             "pir": 1, "lux": 180.0, "fw": "2.0.0",
         }
