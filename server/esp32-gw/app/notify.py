@@ -29,6 +29,26 @@ DEFAULT_MIN_INTERVAL_S = 10.0
 # showed ~20 "Motion detected" posts for one walk-past).
 MOTION_REARM_S = 30.0
 
+# The alert kinds the settings page offers. "board1"/"board" both mean "a
+# board went offline" (one comes from telemetry, one from the disconnect
+# path), so they collapse to one switchable kind: "board".
+ALERT_KINDS = ("motion", "fan", "ai", "board", "ota")
+KIND_LABELS = {
+    "motion": "Motion starts (Board 1 PIR)",
+    "fan": "Fan on / off, or mode change",
+    "ai": "AI decision change",
+    "board": "Board 1 or Board 2 goes offline",
+    "ota": "New firmware after an OTA update",
+}
+# Bounds the settings page enforces; a saved file with junk must fail there,
+# not silently change behaviour.
+MIN_INTERVAL_RANGE_S = (1.0, 600.0)
+MOTION_REARM_RANGE_S = (1.0, 600.0)
+
+
+def canonical_kind(kind: str) -> str:
+    return "board" if kind in ("board1", "board") else kind
+
 
 @dataclass(frozen=True)
 class NotifyEvent:
@@ -55,6 +75,13 @@ class AlertState:
         self._motion_rearm_s = motion_rearm_s
         self._motion_open = False
         self._pir_quiet_since: float | None = None
+
+    def set_motion_rearm_s(self, seconds: float) -> None:
+        self._motion_rearm_s = seconds
+
+    @property
+    def motion_rearm_s(self) -> float:
+        return self._motion_rearm_s
 
     def update(self, payload: dict) -> list[NotifyEvent]:
         events: list[NotifyEvent] = []
@@ -147,12 +174,14 @@ class WebhookNotifier:
         url: str,
         *,
         min_interval_s: float = DEFAULT_MIN_INTERVAL_S,
+        kinds: set[str] | None = None,
         retries: int = 2,
         timeout: float = 5.0,
         retry_backoff_s: float = 0.5,
     ) -> None:
         self.url = (url or "").strip()
         self._min_interval = min_interval_s
+        self._kinds = set(kinds) if kinds is not None else set(ALERT_KINDS)
         self._retries = retries
         self._timeout = timeout
         self._retry_backoff = retry_backoff_s
@@ -172,8 +201,25 @@ class WebhookNotifier:
     def enabled(self) -> bool:
         return bool(self.url)
 
+    @property
+    def kinds(self) -> set[str]:
+        return set(self._kinds)
+
+    @property
+    def min_interval_s(self) -> float:
+        return self._min_interval
+
+    def set_kinds(self, kinds: set[str]) -> None:
+        """Swap the posted alert kinds at runtime (the settings alerts endpoint)."""
+        self._kinds = set(kinds) & set(ALERT_KINDS)
+
+    def set_min_interval_s(self, seconds: float) -> None:
+        self._min_interval = seconds
+
     def emit(self, ev: NotifyEvent) -> bool:
         if not self.enabled or self._closed.is_set():
+            return False
+        if canonical_kind(ev.kind) not in self._kinds:
             return False
         self._queue.put(ev)
         return True

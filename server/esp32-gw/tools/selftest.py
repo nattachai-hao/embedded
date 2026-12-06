@@ -521,6 +521,72 @@ async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
         else:
             bad("webhook test with nothing configured -> 400", f"status={r.status}")
 
+        # --- alert types & criteria settings ---------------------------------
+        r = await raw.get(f"{base}/settings/alerts")
+        if r.status == 401:
+            ok("GET /settings/alerts without session -> 401", str(r.status))
+        else:
+            bad("GET /settings/alerts without session -> 401", f"status={r.status}")
+
+        r = await session.get(f"{base}/settings/alerts")
+        body = await r.json()
+        defaults_ok = (r.status == 200
+                       and sorted(body.get("kinds", []))
+                       == ["ai", "board", "fan", "motion", "ota"]
+                       and body.get("min_interval_s") == 10
+                       and body.get("motion_rearm_s") == 30
+                       and len(body.get("kinds_all", [])) == 5)
+        if defaults_ok:
+            ok("GET /settings/alerts reports the defaults plus kind labels",
+               json.dumps(body))
+        else:
+            bad("GET /settings/alerts reports the defaults plus kind labels",
+                f"status={r.status} body={body}")
+
+        r = await session.post(f"{base}/settings/alerts", json={"kinds": ["nope"]},
+                               headers={"Origin": base})
+        body = await r.json()
+        if r.status == 400 and "nope" in str(body.get("error", "")):
+            ok("alert kinds POST with an unknown kind -> 400 with a reason",
+               json.dumps(body))
+        else:
+            bad("alert kinds POST with an unknown kind -> 400 with a reason",
+                f"status={r.status} body={body}")
+
+        r = await session.post(f"{base}/settings/alerts",
+                               json={"min_interval_s": 9999}, headers={"Origin": base})
+        if r.status == 400:
+            ok("alert criteria POST out of range -> 400", f"status={r.status}")
+        else:
+            bad("alert criteria POST out of range -> 400", f"status={r.status}")
+
+        r = await session.post(f"{base}/settings/alerts",
+                               json={"kinds": ["motion", "board"],
+                                     "min_interval_s": 15, "motion_rearm_s": 45},
+                               headers={"Origin": base})
+        body = await r.json()
+        if r.status == 200 and body.get("ok") is True and body.get("kinds") == [
+                "motion", "board"] and body.get("min_interval_s") == 15:
+            ok("valid alert settings POST -> applied live", json.dumps(body))
+        else:
+            bad("valid alert settings POST -> applied live",
+                f"status={r.status} body={body}")
+
+        data = json.loads(auth_settings.read_text())
+        if (data.get("notify_kinds") == ["motion", "board"]
+                and data.get("notify_min_interval_s") == 15
+                and data.get("notify_motion_rearm_s") == 45):
+            ok("alert settings persisted to the settings file", json.dumps(data))
+        else:
+            bad("alert settings persisted to the settings file", json.dumps(data))
+
+        r = await session.get(f"{base}/settings/alerts")
+        body = await r.json()
+        if body.get("kinds") == ["motion", "board"] and body.get("motion_rearm_s") == 45:
+            ok("GET /settings/alerts reflects the saved alert settings")
+        else:
+            bad("GET /settings/alerts reflects the saved alert settings", json.dumps(body))
+
         # --- tampered and expired cookies -----------------------------------
         tampered = cookie[:-4] + ("aaaa" if not cookie.endswith("aaaa") else "bbbb")
         async with raw.get(f"{base}/", cookies={SESSION_COOKIE: tampered},

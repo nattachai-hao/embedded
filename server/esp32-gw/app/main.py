@@ -18,6 +18,9 @@ Discord webhook settings live on a dedicated page (session required to change):
   GET  /settings/notify      {configured, hint} — hint is a masked tail only
   POST /settings/notify      {"url": "..."} set/replace, {"url": ""} clears
   POST /settings/notify/test one synchronous probe POST
+The page also edits which alert kinds are posted and their criteria:
+  GET  /settings/alerts      {kinds, min_interval_s, motion_rearm_s} (+ labels)
+  POST /settings/alerts      partial update; validated, persisted, applied live
 Writes persist to the JSON settings file (GW_SETTINGS_FILE, default
 settings.json next to compose.yaml) and take effect immediately; that file's
 value wins over GW_DISCORD_WEBHOOK from .env at the next restart.
@@ -39,7 +42,9 @@ from aiohttp import WSMsgType, web
 
 from auth import (Auth, FAIL_DELAY_S, SESSION_COOKIE, SESSION_TTL_S, hash_format_ok,
                   origin_ok, session_exp, sign_session)
-from notify import AlertState, NotifyEvent, WebhookNotifier
+from notify import (ALERT_KINDS, DEFAULT_MIN_INTERVAL_S, KIND_LABELS,
+                    MIN_INTERVAL_RANGE_S, MOTION_REARM_RANGE_S, MOTION_REARM_S,
+                    AlertState, NotifyEvent, WebhookNotifier)
 
 HERE = pathlib.Path(__file__).resolve().parent
 VIEWER_FILE = HERE / "viewer.html"
@@ -60,6 +65,11 @@ FAN_MODES = {"auto", "manual", "ai", "turbo"}
 # bearer secret, so it is git-ignored like .env; in the container it is a
 # mounted ./state directory (see compose.yaml) so it survives a recreate.
 SETTINGS_KEY_WEBHOOK = "discord_webhook"
+# Which alert kinds are posted and the two criteria knobs (seconds). Same
+# file/precedence as the webhook: the page's saved value wins over .env.
+SETTINGS_KEY_KINDS = "notify_kinds"
+SETTINGS_KEY_MIN_INTERVAL = "notify_min_interval_s"
+SETTINGS_KEY_MOTION_REARM = "notify_motion_rearm_s"
 settings_path: Optional[pathlib.Path] = None
 # Shape check, not a reachability check: a save with a typo must fail here,
 # not post garbage to whatever the string points at.
@@ -352,6 +362,121 @@ async def notify_test_post(request: web.Request) -> web.Response:
     return web.json_response({"ok": ok, "detail": detail})
 
 
+def alert_status() -> dict:
+    """What the settings page's alert card shows: kinds + criteria in force."""
+    return {
+        "kinds": notifier.kinds if notifier else set(ALERT_KINDS),
+        "kinds_all": [{"id": k, "label": KIND_LABELS[k]} for k in ALERT_KINDS],
+        "min_interval_s": notifier.min_interval_s if notifier else DEFAULT_MIN_INTERVAL_S,
+        "motion_rearm_s": alerts.motion_rearm_s,
+    }
+
+
+def kinds_problem(value: object) -> str:
+    """Reason string when a kinds value is unusable; '' when fine."""
+    if not isinstance(value, list) or not value:
+        return "kinds must be a non-empty list"
+    bad = [k for k in value if not isinstance(k, str) or k not in ALERT_KINDS]
+    if bad:
+        return f"unknown alert kind(s): {', '.join(map(str, bad))}"
+    return ""
+
+
+def seconds_problem(value: object, lo: float, hi: float) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "must be a number of seconds"
+    if not lo <= value <= hi:
+        return f"must be between {lo:g} and {hi:g} seconds"
+    return ""
+
+
+def apply_alert_settings(kinds: set[str] | None = None,
+                         min_interval_s: float | None = None,
+                         motion_rearm_s: float | None = None) -> None:
+    """Push validated values into the live objects; None leaves a knob alone."""
+    if kinds is not None and notifier is not None:
+        notifier.set_kinds(kinds)
+    if min_interval_s is not None and notifier is not None:
+        notifier.set_min_interval_s(min_interval_s)
+    if motion_rearm_s is not None:
+        alerts.set_motion_rearm_s(motion_rearm_s)
+
+
+def load_alert_settings(settings: dict) -> None:
+    """Boot-time precedence: a value in the settings file wins over defaults.
+
+    Corrupt values fall back to the defaults (the file is corrupt-tolerant by
+    design; the page writes only validated ones).
+    """
+    lo, hi = MIN_INTERVAL_RANGE_S
+    kinds = settings.get(SETTINGS_KEY_KINDS)
+    interval = settings.get(SETTINGS_KEY_MIN_INTERVAL, DEFAULT_MIN_INTERVAL_S)
+    rearm = settings.get(SETTINGS_KEY_MOTION_REARM, MOTION_REARM_S)
+    if kinds_problem(kinds):
+        kinds = list(ALERT_KINDS)
+    if seconds_problem(interval, lo, hi):
+        interval = DEFAULT_MIN_INTERVAL_S
+    if seconds_problem(rearm, *MOTION_REARM_RANGE_S):
+        rearm = MOTION_REARM_S
+    apply_alert_settings(set(kinds), float(interval), float(rearm))
+
+
+async def alert_settings_get(request: web.Request) -> web.Response:
+    if auth.enabled and session_ok(request) is None:
+        return web.json_response({"error": "login required"}, status=401)
+    status = alert_status()
+    status["kinds"] = sorted(status["kinds"], key=ALERT_KINDS.index)
+    return web.json_response(status)
+
+
+async def alert_settings_post(request: web.Request) -> web.Response:
+    guard = settings_write_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        msg = await request.json()
+    except ValueError:
+        return web.json_response({"error": "body must be JSON"}, status=400)
+    if not isinstance(msg, dict):
+        return web.json_response({"error": "body must be a JSON object"}, status=400)
+
+    update: dict = {}
+    if "kinds" in msg:
+        if (err := kinds_problem(msg["kinds"])):
+            return web.json_response({"error": err}, status=400)
+        update[SETTINGS_KEY_KINDS] = sorted(msg["kinds"], key=ALERT_KINDS.index)
+    if "min_interval_s" in msg:
+        if (err := seconds_problem(msg["min_interval_s"], *MIN_INTERVAL_RANGE_S)):
+            return web.json_response({"error": f"min_interval_s {err}"}, status=400)
+        update[SETTINGS_KEY_MIN_INTERVAL] = msg["min_interval_s"]
+    if "motion_rearm_s" in msg:
+        if (err := seconds_problem(msg["motion_rearm_s"], *MOTION_REARM_RANGE_S)):
+            return web.json_response({"error": f"motion_rearm_s {err}"}, status=400)
+        update[SETTINGS_KEY_MOTION_REARM] = msg["motion_rearm_s"]
+    if not update:
+        return web.json_response(
+            {"error": "nothing to update — send kinds, min_interval_s and/or "
+                      "motion_rearm_s"}, status=400)
+
+    try:
+        save_settings(update)
+    except OSError as exc:
+        log.warning("settings save failed: %s", type(exc).__name__)
+        return web.json_response(
+            {"error": "could not save the settings file"}, status=500)
+
+    apply_alert_settings(
+        set(update[SETTINGS_KEY_KINDS]) if SETTINGS_KEY_KINDS in update else None,
+        update.get(SETTINGS_KEY_MIN_INTERVAL),
+        update.get(SETTINGS_KEY_MOTION_REARM),
+    )
+    log.info("alert settings updated from the viewer: %s", ", ".join(sorted(update)))
+    status = alert_status()
+    status["kinds"] = sorted(status["kinds"], key=ALERT_KINDS.index)
+    status["ok"] = True
+    return web.json_response(status)
+
+
 async def ws_board(request: web.Request) -> web.WebSocketResponse:
     global last_telemetry, last_telemetry_at
 
@@ -528,6 +653,8 @@ def create_app() -> web.Application:
     app.router.add_get("/settings/notify", notify_settings_get)
     app.router.add_post("/settings/notify", notify_settings_post)
     app.router.add_post("/settings/notify/test", notify_test_post)
+    app.router.add_get("/settings/alerts", alert_settings_get)
+    app.router.add_post("/settings/alerts", alert_settings_post)
     app.router.add_get("/ws/viewer", ws_viewer)
     app.router.add_get("/ws/{board}", ws_board)
     app.on_cleanup.append(close_notifier)
@@ -597,6 +724,13 @@ def main() -> None:
     notifier = WebhookNotifier(url)
     log.info("discord webhook %s (%s)",
              f"configured from {source}" if url else "not configured", source)
+
+    # Alert kinds and criteria: defaults first, then whatever the settings
+    # file holds (it only ever gets validated values from the page).
+    load_alert_settings(settings)
+    log.info("alert kinds: %s · min interval %.0fs · motion re-arm %.0fs",
+             "+".join(sorted(notifier.kinds, key=ALERT_KINDS.index)) or "none",
+             notifier.min_interval_s, alerts.motion_rearm_s)
 
     host = os.environ.get("GW_BIND", "0.0.0.0")
     port = int(os.environ.get("GW_PORT", "8091"))

@@ -122,11 +122,12 @@
     letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
   }
   .field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  input[type="password"], input[type="text"] {
+  input[type="password"], input[type="text"], input[type="number"] {
     font: inherit; flex: 1 1 200px; min-width: 0;
     padding: 7px 10px; border-radius: 8px;
     border: 1px solid var(--line); background: #0f0f0f; color: var(--text);
   }
+  input[type="number"] { flex: 0 0 110px; }
   .muted { color: var(--muted); font-size: 12.5px; }
   .fine { color: var(--dim); font-size: 11.5px; margin: 10px 0 0; }
   #whState.ok { color: var(--ok); }
@@ -145,6 +146,24 @@
     font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
     color: var(--dim);
   }
+
+  .kind-row {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 7px 2px; font-size: 13px; cursor: pointer;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .kind-row:last-of-type { border-bottom: 0; }
+  .kind-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--ok); flex: 0 0 auto; transform: translateY(1px); }
+  .kind-row input[type="checkbox"]:disabled { cursor: not-allowed; }
+  .kind-row .kind-label { color: var(--text); }
+  .kind-row code {
+    margin-left: auto; font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--dim); text-align: right;
+  }
+  .criteria-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .criteria-row label { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+  #alState.ok { color: var(--ok); }
+  #alState.bad { color: var(--bad); }
 
   #offlineNote {
     display: none; margin: 0 0 16px; padding: 10px 14px;
@@ -252,16 +271,40 @@
       </div>
 
       <div class="card">
-        <ul class="alerts-list">
-          <li>Motion starts (Board 1 PIR) — <code>Motion detected (Board 1 PIR)</code></li>
-          <li>Fan on / off, or mode change — <code>Fan on (65%) · Fan mode: manual</code></li>
-          <li>AI decision change — <code>AI decision: on</code></li>
-          <li>Board 1 or Board 2 goes offline — <code>Board 1 offline</code></li>
-          <li>New firmware after an OTA update — <code>board2 firmware now 2.1.0</code></li>
-        </ul>
+        <h3>Alert types</h3>
+        <div id="kindList">
+          <label class="kind-row"><input type="checkbox" id="k_motion">
+            <span class="kind-label">Motion starts (Board 1 PIR)</span>
+            <code>Motion detected (Board 1 PIR)</code></label>
+          <label class="kind-row"><input type="checkbox" id="k_fan">
+            <span class="kind-label">Fan on / off, or mode change</span>
+            <code>Fan on (65%) · Fan mode: manual</code></label>
+          <label class="kind-row"><input type="checkbox" id="k_ai">
+            <span class="kind-label">AI decision change</span>
+            <code>AI decision: on</code></label>
+          <label class="kind-row"><input type="checkbox" id="k_board">
+            <span class="kind-label">Board 1 or Board 2 goes offline</span>
+            <code>Board 1 offline</code></label>
+          <label class="kind-row"><input type="checkbox" id="k_ota">
+            <span class="kind-label">New firmware after an OTA update</span>
+            <code>board2 firmware now 2.1.0</code></label>
+        </div>
+
+        <h3 style="margin-top:16px">Criteria</h3>
+        <div class="criteria-row">
+          <label for="alMinInterval">Min seconds between posts</label>
+          <input type="number" id="alMinInterval" min="1" max="600" step="1">
+          <label for="alMotionRearm">Motion quiet time (s)</label>
+          <input type="number" id="alMotionRearm" min="1" max="600" step="1">
+        </div>
+        <div class="field-row" style="margin-top:10px">
+          <button id="alSave" disabled>Save alert settings</button>
+          <span class="muted" id="alState"></span>
+        </div>
         <p class="fine">
-          Each alert kind is rate-limited to one post per 10 s, motion re-arms only after
-          30 s of quiet, and the first telemetry frame after a restart is silent.
+          Per-kind rate limit and the motion re-arm window apply immediately, no
+          restart. The first telemetry frame after a gateway restart is always
+          silent — it only sets a baseline.
         </p>
       </div>
     </section>
@@ -349,6 +392,56 @@ $("whClear").addEventListener("click", async () => {
   }
 });
 
+// --- alert types & criteria -------------------------------------------------
+// The checkboxes and the two number fields mirror GET /settings/alerts; Save
+// posts only when something differs from the last saved values.
+const KIND_IDS = ["motion", "fan", "ai", "board", "ota"];
+let savedCfg = null;
+
+function currentCfg() {
+  return {
+    kinds: KIND_IDS.filter((k) => $("k_" + k).checked),
+    min_interval_s: Number($("alMinInterval").value),
+    motion_rearm_s: Number($("alMotionRearm").value),
+  };
+}
+
+function alRender(cfg) {
+  for (const k of KIND_IDS) $("k_" + k).checked = cfg.kinds.includes(k);
+  $("alMinInterval").value = cfg.min_interval_s;
+  $("alMotionRearm").value = cfg.motion_rearm_s;
+  savedCfg = JSON.stringify(currentCfg());
+  alSaveDisabledSync();
+}
+
+function alSaveDisabledSync() {
+  $("alSave").disabled = savedCfg === null || JSON.stringify(currentCfg()) === savedCfg;
+}
+
+function alState(text, cls) {
+  const el = $("alState");
+  el.classList.remove("ok", "bad");
+  if (cls) el.classList.add(cls);
+  el.textContent = text;
+}
+
+for (const k of KIND_IDS) {
+  $("k_" + k).addEventListener("change", alSaveDisabledSync);
+}
+$("alMinInterval").addEventListener("input", alSaveDisabledSync);
+$("alMotionRearm").addEventListener("input", alSaveDisabledSync);
+
+$("alSave").addEventListener("click", async () => {
+  alState("saving…");
+  const res = await whPost("/settings/alerts", currentCfg());
+  if (res.ok) {
+    alRender(res);
+    alState("saved ✓", "ok");
+  } else {
+    alState("save failed — " + (res.error || "HTTP " + res.status), "bad");
+  }
+});
+
 $("logoutBtn").addEventListener("click", async () => {
   try { await fetch("/logout", { method: "POST" }); } catch {}
   location.href = "/login";
@@ -363,12 +456,20 @@ function init() {
     $("whState").textContent = "read-only — sign-in is disabled on this gateway";
     $("whSave").disabled = $("whTest").disabled = $("whClear").disabled = true;
     $("whShow").disabled = true;
+    for (const k of KIND_IDS) $("k_" + k).disabled = true;
+    $("alMinInterval").disabled = $("alMotionRearm").disabled = true;
+    $("alSave").disabled = true;
+    alState("read-only — sign-in is disabled on this gateway");
     return;
   }
   fetch("/settings/notify")
     .then((r) => r.json())
     .then((s) => whRender(s))
     .catch(() => { $("whState").textContent = "settings unavailable"; });
+  fetch("/settings/alerts")
+    .then((r) => r.json())
+    .then((cfg) => { alRender(cfg); })
+    .catch(() => { alState("alert settings unavailable", "bad"); });
 }
 
 fetch("/health")

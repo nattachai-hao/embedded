@@ -328,6 +328,55 @@ def main() -> int:
               f"{off_ok}, {off_detail}")
         swapper.close()
 
+    # --- alert kinds: only enabled kinds are posted --------------------------
+    with FakeDiscord() as kinds_disc:
+        kind_notifier = WebhookNotifier(
+            kinds_disc.url, min_interval_s=0, retries=0, kinds={"fan"})
+        kind_notifier.emit(NotifyEvent("motion", "motion suppressed", "motion",
+                                       time.time()))
+        # on_disconnect uses kind "board"/"board1"; both collapse to "board".
+        kind_notifier.emit(NotifyEvent("board1", "board suppressed", "board1-down",
+                                       time.time()))
+        kind_notifier.emit(NotifyEvent("fan", "fan posted", "fan", time.time()))
+        got = wait_until(lambda: kinds_disc.posts == ["fan posted"])
+        time.sleep(0.2)
+        kind_notifier.close()
+        check("emit drops kinds outside the configured set (board1 -> board)",
+              got and kinds_disc.posts == ["fan posted"]
+              and kind_notifier.kinds == {"fan"},
+              f"posts={kinds_disc.posts} kinds={sorted(kind_notifier.kinds)}")
+
+        kind_notifier.set_kinds({"motion", "board", "ota"})
+        check("set_kinds applies a new set at runtime",
+              kind_notifier.kinds == {"motion", "board", "ota"}
+              and kind_notifier.emit(NotifyEvent("fan", "still dropped", "fan",
+                                                 time.time())) is False)
+
+        kind_notifier.set_min_interval_s(7.5)
+        check("set_min_interval_s applies a new window at runtime",
+              kind_notifier.min_interval_s == 7.5)
+
+    # --- alert criteria are runtime-changeable -------------------------------
+    with FakeDiscord() as crit_disc:
+        crit_state = AlertState()
+        crit_notifier = WebhookNotifier(crit_disc.url, min_interval_s=10,
+                                        retries=0, kinds={"motion"})
+        crit_state.set_motion_rearm_s(0.05)
+        crit_notifier.set_min_interval_s(0)
+        first = [crit_notifier.emit(ev)
+                 for ev in crit_state.update({"pir": 1})]
+        got = wait_until(lambda: len(crit_disc.posts) == 1)
+        crit_state.update({"pir": 0})
+        time.sleep(0.4)  # > the 0.05 s re-arm; next 0-frame must close the episode
+        crit_state.update({"pir": 0})  # quiet long enough: motion re-arms here
+        second = [crit_notifier.emit(ev)
+                  for ev in crit_state.update({"pir": 1})]
+        got2 = wait_until(lambda: len(crit_disc.posts) == 2)
+        crit_notifier.close()
+        check("lowered re-arm window re-announces motion immediately",
+              all(first) and got and all(second) and got2,
+              f"posts={crit_disc.posts}")
+
     # --- the URL stays out of the logs --------------------------------------
     joined = "\n".join(log_text)
     check("webhook URL never appears in a log line",
