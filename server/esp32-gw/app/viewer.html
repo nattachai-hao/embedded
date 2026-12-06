@@ -167,6 +167,9 @@
     line-height: 1.15; font-variant-numeric: tabular-nums;
   }
   .tile .sub { margin-top: 1px; font-size: 11.5px; color: var(--dim); }
+  /* Sound tile binary headline: warm when the KY-037 DO says loud, dim otherwise */
+  .tile .value.loud { color: var(--warn); text-shadow: 0 0 14px rgba(245,181,68,.28); }
+  .tile .value.noloud { color: var(--muted); }
   .spark {
     position: absolute; left: 0; right: 0; bottom: 0; height: 34px;
     cursor: crosshair; touch-action: pan-y;
@@ -437,7 +440,7 @@
             </svg>
           </div>
           <div class="value" id="soundDb">—</div>
-          <div class="sub" id="soundDo">dB estimate</div>
+          <div class="sub" id="soundDo">—</div>
           <div class="spark sound"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
             <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
           </svg></div>
@@ -1057,11 +1060,21 @@ function renderTelemetry(t) {
   $("mq135").textContent = t.mq135 ?? "—";
   $("mqScore").textContent = t.mqScore ?? "—";
   $("mqLevel").textContent = t.mqLevel || "—";
-  $("soundDb").textContent = fmt(t.soundDb, 1, " dB");
-  $("soundDo").textContent =
-    t.soundDetected === true || t.soundDetected === 1 ? "● above threshold"
-    : t.soundDetected === false || t.soundDetected === 0 ? "below threshold"
-    : "dB estimate";
+  // Sound headline is the binary KY-037 DO state ("loud or not loud"); the dB
+  // estimate drops to the sub-line. Without the DO field (old firmware, old
+  // history frames) the dB value stays the headline, as before this change.
+  const loudOn = t.soundDetected === true || t.soundDetected === 1;
+  const loudOff = t.soundDetected === false || t.soundDetected === 0;
+  if (loudOn || loudOff) {
+    $("soundDb").textContent = loudOn ? "LOUD" : "NOT LOUD";
+    $("soundDb").classList.toggle("loud", loudOn);
+    $("soundDb").classList.toggle("noloud", !loudOn);
+    $("soundDo").textContent = fmt(t.soundDb, 1, " dB est");
+  } else {
+    $("soundDb").textContent = fmt(t.soundDb, 1, " dB");
+    $("soundDb").classList.remove("loud", "noloud");
+    $("soundDo").textContent = t.soundDb === null || t.soundDb === undefined || t.soundDb === "" ? "—" : "dB est";
+  }
   $("fanPercent").textContent = fmt(t.fanPercent, 0, " %");
 
   const mode = t.fanMode || "";

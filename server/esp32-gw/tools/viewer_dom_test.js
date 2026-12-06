@@ -84,17 +84,37 @@ setTimeout(() => {
   ok("firmware row shows 2.0.0", $("fw2Row").textContent === "2.0.0", $("fw2Row").textContent);
   ok("no caps -> TURBO hidden", $("turboBtn").style.display === "none", $("turboBtn").style.display);
   ok("temperature tile renders", $("temperature").textContent.startsWith("31.5"), $("temperature").textContent);
-  ok("sound tile shows above threshold", $("soundDo").textContent === "● above threshold", $("soundDo").textContent);
+  // Sound headline: binary loud state from the KY-037 DO field.
+  ok("sound tile headline LOUD (true)", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
+  ok("LOUD headline is warm", $("soundDb").classList.contains("loud") && !$("soundDb").classList.contains("noloud"),
+     $("soundDb").className);
+  ok("sub-line shows the dB estimate", $("soundDo").textContent === "41.2 dB est", $("soundDo").textContent);
   w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: false });
-  ok("sound tile shows below threshold", $("soundDo").textContent === "below threshold", $("soundDo").textContent);
+  ok("sound tile headline NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
+  ok("NOT LOUD headline is dim", $("soundDb").classList.contains("noloud") && !$("soundDb").classList.contains("loud"),
+     $("soundDb").className);
+  // Field absent (old firmware / history frames): dB stays the headline, sub describes it.
   const { soundDetected: _drop, ...noSoundDo } = baseTelemetry;
   w.__emit({ ...noSoundDo, fw: "2.0.0" });
-  ok("sound tile falls back without the field", $("soundDo").textContent === "dB estimate", $("soundDo").textContent);
-  // Some producers may ship 0/1 instead of booleans; the sub-line must read them too.
+  ok("sound tile falls back to dB headline without the field",
+     $("soundDb").textContent === "41.2 dB", $("soundDb").textContent);
+  ok("fallback headline has no loud styling",
+     !$("soundDb").classList.contains("loud") && !$("soundDb").classList.contains("noloud"),
+     $("soundDb").className);
+  ok("fallback sub-line reads dB est", $("soundDo").textContent === "dB est", $("soundDo").textContent);
+  // Producers may ship 0/1 instead of booleans; the headline reads them too.
   w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 1 });
-  ok("sound tile reads numeric 1", $("soundDo").textContent === "● above threshold", $("soundDo").textContent);
+  ok("sound tile reads numeric 1 as LOUD", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
   w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: 0 });
-  ok("sound tile reads numeric 0", $("soundDo").textContent === "below threshold", $("soundDo").textContent);
+  ok("sound tile reads numeric 0 as NOT LOUD", $("soundDb").textContent === "NOT LOUD", $("soundDb").textContent);
+  // No DO field and no dB either: dash placeholders in both slots.
+  w.__emit({ ...noSoundDo, fw: "2.0.0", soundDb: undefined });
+  ok("no field and no dB -> dash headline + sub",
+     $("soundDb").textContent === "—" && $("soundDo").textContent === "—",
+     $("soundDb").textContent + " / " + $("soundDo").textContent);
+  // NOT LOUD with no dB: headline still binary, sub takes the dash.
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: false, soundDb: undefined });
+  ok("NOT LOUD with no dB -> dash sub-line", $("soundDo").textContent === "—", $("soundDo").textContent);
   w.__emit({ ...baseTelemetry, fw: "2.0.0", soundDetected: true });
   ok("board1 dot online", $("b1Text").textContent === "Board 1 online", $("b1Text").textContent);
 
