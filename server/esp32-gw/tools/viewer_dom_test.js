@@ -27,14 +27,49 @@ function ok(label, cond, detail) {
   else { fails++; console.log("FAIL  " + label + "  [" + detail + "]"); }
 }
 
-function build(authOn) {
+function build(authOn, opts = {}) {
   const dom = new JSDOM(HTML, {
     url: "https://env-gw.example/",
     runScripts: "dangerously",
     pretendToBeVisual: true,
     virtualConsole: vc,
     beforeParse(window) {
-      window.fetch = () => Promise.resolve({ json: () => Promise.resolve({ auth: authOn }) });
+      // jsdom has no confirm(); the Clear button must proceed.
+      window.confirm = () => true;
+      window.__gets = [];
+      window.__posts = [];
+      // Mutable state object shared by GET and POST, like the real gateway's
+      // notifier: a POST flips configured for later GETs in the same build.
+      const state = Object.assign({ configured: false, hint: "" }, opts.status);
+      window.fetch = (input, init) => {
+        const url = String(input);
+        if (url === "/health") {
+          return Promise.resolve({ status: 200, json: () => Promise.resolve({ auth: authOn }) });
+        }
+        if (url === "/settings/notify") {
+          const method = (init && init.method) || "GET";
+          if (method === "GET") {
+            window.__gets.push(url);
+            return Promise.resolve({ status: 200, json: () => Promise.resolve(state) });
+          }
+          const body = JSON.parse(init.body);
+          window.__posts.push({ target: url, url: body.url });
+          state.configured = !!body.url;
+          state.hint = body.url ? "…abcd" : "";
+          return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve(Object.assign({ ok: true }, state)),
+          });
+        }
+        if (url === "/settings/notify/test") {
+          window.__posts.push({ target: url });
+          return Promise.resolve({
+            status: 200,
+            json: () => Promise.resolve({ ok: true, detail: "delivered" }),
+          });
+        }
+        return Promise.resolve({ status: 404, json: () => Promise.resolve({}) });
+      };
       class FakeWS {
         constructor(url) {
           this.url = url;
@@ -78,6 +113,18 @@ setTimeout(() => {
   ok("legacy gateway warns browser commands have no session",
      $("log").textContent.includes("gateway login disabled"), $("log").textContent.split("\n").slice(0, 2).join(" / "));
   ok("legacy mode hides Log out", $("logoutBtn").style.display === "none", $("logoutBtn").style.display);
+
+  // ---- webhook card on a legacy gateway: visible, read-only, no fetches ----
+  ok("webhook card renders", !!$("whSave") && !!$("whUrl") && !!$("whTest") && !!$("whClear"),
+     "whSave/whUrl/whTest/whClear");
+  ok("legacy webhook controls are all disabled",
+     $("whSave").disabled && $("whTest").disabled && $("whClear").disabled,
+     `${$("whSave").disabled}/${$("whTest").disabled}/${$("whClear").disabled}`);
+  ok("legacy webhook state says read-only",
+     $("whState").textContent.includes("read-only"), $("whState").textContent);
+  ok("legacy shows the webhook note", $("whLegacyNote").style.display === "", "");
+  ok("legacy page never fetches /settings/notify", (w.__gets || []).length === 0,
+     JSON.stringify(w.__gets || []));
 
   // 2.0.0: fw shown, no TURBO
   w.__emit({ ...baseTelemetry, fw: "2.0.0" });
@@ -190,13 +237,56 @@ setTimeout(() => {
   ok("reconnect enables ota button", $("otaBtn").disabled === false, String($("otaBtn").disabled));
 
   // ---- login mode: no token UI, and cmds are sent bare --------------------
-  const wa = build(true);
+  const wa = build(true, { status: { configured: true, hint: "…abcd" } });
   const $a = (id) => wa.document.getElementById(id);
-  setTimeout(() => {
+  const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+  setTimeout(async () => {
     ok("auth mode has no token box either", $a("tokenRow") === null && $a("tokenState") === null, "");
     ok("auth mode shows Log out", $a("logoutBtn").style.display === "", $a("logoutBtn").style.display);
     ok("auth mode note describes the login", $a("authNote").textContent.includes("login"),
        $a("authNote").textContent.trim().slice(0, 40));
+
+    // ---- webhook card on a login gateway: status fetch, save, test, clear --
+    ok("auth page fetches webhook status",
+       (wa.__gets || []).includes("/settings/notify"), JSON.stringify(wa.__gets || []));
+    ok("auth webhook state shows configured",
+       $a("whState").textContent.includes("configured"), $a("whState").textContent);
+    ok("test + clear enabled when configured",
+       !$a("whTest").disabled && !$a("whClear").disabled, "");
+    ok("save starts disabled with an empty input", $a("whSave").disabled, "");
+
+    $a("whUrl").value = "https://discord.com/api/webhooks/123/abcd";
+    $a("whUrl").dispatchEvent(new wa.Event("input", { bubbles: true }));
+    ok("typing enables Save", !$a("whSave").disabled, "");
+    $a("whSave").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    await tick();
+    const saved = (wa.__posts || []).find((p) => p.target === "/settings/notify" && p.url);
+    ok("Save posts the typed URL",
+       saved && saved.url === "https://discord.com/api/webhooks/123/abcd", JSON.stringify(saved));
+    ok("input cleared after save", $a("whUrl").value === "", "");
+    ok("save disabled again after save", $a("whSave").disabled, "");
+    ok("save logged", $a("log").textContent.includes("webhook saved"),
+       $a("log").textContent.split("\n")[0]);
+    ok("state shows the masked hint",
+       $a("whState").textContent.includes("ends …abcd"), $a("whState").textContent);
+
+    $a("whTest").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    await tick();
+    ok("test click posts to the test endpoint",
+       (wa.__posts || []).some((p) => p.target === "/settings/notify/test"), "");
+    ok("test result shown", $a("whState").textContent.includes("test delivered ✓"),
+       $a("whState").textContent);
+
+    $a("whClear").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
+    await tick();
+    const cleared = (wa.__posts || []).filter((p) => p.target === "/settings/notify").pop();
+    ok("Clear posts an empty url", cleared && cleared.url === "", JSON.stringify(cleared));
+    ok("state back to not configured", $a("whState").textContent === "not configured",
+       $a("whState").textContent);
+    ok("test + clear disabled after clear",
+       $a("whTest").disabled && $a("whClear").disabled, "");
+    ok("clear logged", $a("log").textContent.includes("webhook cleared"),
+       $a("log").textContent.split("\n")[0]);
 
     // Retained-history charts: seed 1200 samples (40 min at 2 s spacing,
     // temperature == index) the way the gateway's history frame arrives.

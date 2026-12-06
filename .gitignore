@@ -10,6 +10,12 @@ WiFiSecrets.h
 # Gateway token and other env secrets (server/esp32-gw/.env holds GW_TOKEN)
 .env
 
+# Gateway runtime settings (holds the Discord webhook secret) and the state
+# dir mounted into the container for it
+server/esp32-gw/settings.json
+server/esp32-gw/settings.json.tmp
+server/esp32-gw/state/
+
 # PlatformIO build artifacts (never commit; pio runs stay in temp dirs)
 .pio/
 

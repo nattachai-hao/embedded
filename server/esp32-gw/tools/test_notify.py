@@ -12,6 +12,8 @@ AlertState + WebhookNotifier exactly the way app/main.py does, then checks:
   * an unset webhook URL is a pure no-op
   * HTTP 500 is retried, and the retry succeeds
   * the webhook URL never appears in a log line
+  * set_url() swaps webhooks at runtime; set_url("") disables again
+  * send_test() posts synchronously and reports delivered / clean no
 
 Usage: python3 tools/test_notify.py
 """
@@ -296,6 +298,35 @@ def main() -> int:
         got = wait_until(lambda: last.posts == ["queued then closed"])
         check("close() drains the queue before the worker exits", got,
               f"posts={last.posts}")
+
+    # --- runtime swap: set_url moves the webhook, send_test probes it -------
+    with FakeDiscord() as first, FakeDiscord() as second:
+        swapper = WebhookNotifier(first.url, min_interval_s=0, retries=0)
+        swapper.emit(NotifyEvent("motion", "before swap", "motion", time.time()))
+        got = wait_until(lambda: first.posts == ["before swap"])
+        swapper.set_url(second.url)
+        swapper.emit(NotifyEvent("motion", "after swap", "motion", time.time()))
+        got2 = wait_until(lambda: second.posts == ["after swap"])
+        time.sleep(0.2)
+        check("set_url stops the old webhook and starts the new one",
+              got and got2 and first.posts == ["before swap"]
+              and second.posts == ["after swap"],
+              f"first={first.posts} second={second.posts}")
+        test_ok, detail = swapper.send_test("ping")
+        check("send_test posts synchronously and reports delivered",
+              test_ok and detail == "delivered"
+              and second.posts == ["after swap", "ping"],
+              f"detail={detail} posts={second.posts}")
+        swapper.set_url("")
+        check("set_url('') disables the notifier",
+              not swapper.enabled
+              and swapper.emit(
+                  NotifyEvent("motion", "dropped", "motion", time.time())) is False)
+        off_ok, off_detail = swapper.send_test()
+        check("send_test without a webhook is a clean no",
+              off_ok is False and off_detail == "no webhook configured",
+              f"{off_ok}, {off_detail}")
+        swapper.close()
 
     # --- the URL stays out of the logs --------------------------------------
     joined = "\n".join(log_text)

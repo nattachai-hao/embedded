@@ -3,7 +3,7 @@ name: esp32-gw
 services:
   esp32-gw:
     build: ./app
-    image: esp32-gw:2026-12-06b
+    image: esp32-gw:2026-12-06c
     container_name: esp32-gw
     restart: unless-stopped
     read_only: true
@@ -21,6 +21,11 @@ services:
       - GW_AUTH_EMAIL=${GW_AUTH_EMAIL:-}
       - GW_AUTH_PASSWORD_HASH=${GW_AUTH_PASSWORD_HASH:-}
       - GW_SESSION_SECRET=${GW_SESSION_SECRET:-}
+      - GW_SETTINGS_FILE=/data/settings.json
+    volumes:
+      # Runtime settings (the viewer's Discord webhook card writes here).
+      # read_only: true stays safe because only this mount is writable.
+      - ./state:/data
     ports:
       - 127.0.0.1:8091:8091   # tunnel ingress env-gw -> here; never published on 0.0.0.0
     healthcheck:

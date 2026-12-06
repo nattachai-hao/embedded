@@ -12,6 +12,14 @@ One public surface, reachable only through the Cloudflare tunnel:
 Auth is on when GW_AUTH_PASSWORD_HASH is set in the .env next to compose.yaml;
 unset, the gateway keeps the legacy open-viewer mode that still takes GW_TOKEN
 per cmd. GW_TOKEN is never forwarded to a board.
+
+Discord webhook settings live on the page (session required to change):
+  GET  /settings/notify      {configured, hint} — hint is a masked tail only
+  POST /settings/notify      {"url": "..."} set/replace, {"url": ""} clears
+  POST /settings/notify/test one synchronous probe POST
+Writes persist to the JSON settings file (GW_SETTINGS_FILE, default
+settings.json next to compose.yaml) and take effect immediately; that file's
+value wins over GW_DISCORD_WEBHOOK from .env at the next restart.
 """
 
 import asyncio
@@ -21,6 +29,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import time
 from html import escape
 from typing import Optional
@@ -44,6 +53,16 @@ BOARD_PROTOCOLS = ("arduino",)
 # "turbo" is not a mode every firmware has; the gateway only checks shape and
 # lets the board decide, so an old build answers ack ok:false "bad fan cmd".
 FAN_MODES = {"auto", "manual", "ai", "turbo"}
+
+# Runtime settings (the viewer's webhook card writes here). The file holds a
+# bearer secret, so it is git-ignored like .env; in the container it is a
+# mounted ./state directory (see compose.yaml) so it survives a recreate.
+SETTINGS_KEY_WEBHOOK = "discord_webhook"
+settings_path: Optional[pathlib.Path] = None
+# Shape check, not a reachability check: a save with a typo must fail here,
+# not post garbage to whatever the string points at.
+WEBHOOK_RE = re.compile(
+    r"^https://(?:discord\.com|discordapp\.com)/api/webhooks/\d+/[A-Za-z0-9_-]+/?$")
 
 boards: dict[str, Optional[web.WebSocketResponse]] = {b: None for b in BOARD_IDS}
 board_fw: dict[str, str] = {}
@@ -222,6 +241,108 @@ def relay_board1(payload: dict) -> dict:
     return {**payload, "type": "board1", "src": "board1"}
 
 
+def load_settings() -> dict:
+    """The settings file is optional and corrupt-tolerant: a bad file must not
+    take the gateway down."""
+    if settings_path is None or not settings_path.exists():
+        return {}
+    try:
+        data = json.loads(settings_path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        log.warning("settings file unreadable; ignoring it")
+        return {}
+
+
+def save_settings(update: dict) -> None:
+    """Merge one update into the settings file (atomic replace, 0600)."""
+    if settings_path is None:
+        raise RuntimeError("settings file path is not configured")
+    data = load_settings()
+    data.update(update)
+    tmp = settings_path.with_name(settings_path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, settings_path)
+
+
+def webhook_hint(url: str) -> str:
+    """Identification without disclosure: the last 4 chars of the token."""
+    tail = url.rstrip("/").split("/")[-1]
+    return f"…{tail[-4:]}" if len(tail) >= 4 else "…"
+
+
+def notify_status() -> dict:
+    enabled = notifier is not None and notifier.enabled
+    return {
+        "configured": enabled,
+        "hint": webhook_hint(notifier.url) if enabled else "",
+    }
+
+
+def settings_write_guard(request: web.Request) -> Optional[web.Response]:
+    """Sessions write settings; legacy mode has no browser credential, so a
+    page POST there is refused for the same reason legacy cmds are dropped."""
+    if auth.enabled:
+        if session_ok(request) is None:
+            return web.json_response({"error": "login required"}, status=401)
+    else:
+        return web.json_response(
+            {"error": "login is disabled on this gateway; enable GW_AUTH_* to "
+                      "change settings from the page"}, status=403)
+    if not origin_ok(request.headers.get("Origin"), request.host, behind_tunnel(request)):
+        log.warning("settings write refused from %s: cross-origin", client_ip(request))
+        return web.json_response({"error": "cross-origin request"}, status=403)
+    return None
+
+
+async def notify_settings_get(request: web.Request) -> web.Response:
+    if auth.enabled and session_ok(request) is None:
+        return web.json_response({"error": "login required"}, status=401)
+    return web.json_response(notify_status())
+
+
+async def notify_settings_post(request: web.Request) -> web.Response:
+    guard = settings_write_guard(request)
+    if guard is not None:
+        return guard
+    try:
+        msg = await request.json()
+    except ValueError:
+        return web.json_response({"error": "body must be JSON"}, status=400)
+    if not isinstance(msg, dict) or not isinstance(msg.get("url"), str):
+        return web.json_response({"error": "missing url"}, status=400)
+    url = msg["url"].strip()
+    if url:
+        if len(url) > 2048 or not WEBHOOK_RE.match(url):
+            return web.json_response(
+                {"error": "not a Discord webhook URL — expected "
+                          "https://discord.com/api/webhooks/<id>/<token>"},
+                status=400)
+    try:
+        save_settings({SETTINGS_KEY_WEBHOOK: url})
+    except OSError as exc:
+        log.warning("settings save failed: %s", type(exc).__name__)
+        return web.json_response(
+            {"error": "could not save the settings file"}, status=500)
+    notifier.set_url(url)
+    log.info("discord webhook %s from the viewer",
+             "set" if url else "cleared")
+    status = notify_status()
+    status["ok"] = True
+    return web.json_response(status)
+
+
+async def notify_test_post(request: web.Request) -> web.Response:
+    guard = settings_write_guard(request)
+    if guard is not None:
+        return guard
+    if notifier is None or not notifier.enabled:
+        return web.json_response({"error": "no webhook configured"}, status=400)
+    ok, detail = await asyncio.to_thread(notifier.send_test)
+    return web.json_response({"ok": ok, "detail": detail})
+
+
 async def ws_board(request: web.Request) -> web.WebSocketResponse:
     global last_telemetry, last_telemetry_at
 
@@ -394,6 +515,9 @@ def create_app() -> web.Application:
     app.router.add_post("/login", login_post)
     app.router.add_post("/logout", logout_post)
     app.router.add_get("/health", health)
+    app.router.add_get("/settings/notify", notify_settings_get)
+    app.router.add_post("/settings/notify", notify_settings_post)
+    app.router.add_post("/settings/notify/test", notify_test_post)
     app.router.add_get("/ws/viewer", ws_viewer)
     app.router.add_get("/ws/{board}", ws_board)
     app.on_cleanup.append(close_notifier)
@@ -413,7 +537,7 @@ def load_dotenv(path: pathlib.Path) -> None:
 
 
 def main() -> None:
-    global GATEWAY_TOKEN, notifier, auth
+    global GATEWAY_TOKEN, notifier, auth, settings_path
     load_dotenv(HERE.parent / ".env")
     logging.basicConfig(
         level=os.environ.get("GW_LOG_LEVEL", "INFO").upper(),
@@ -443,9 +567,26 @@ def main() -> None:
         log.warning("AUTH DISABLED — legacy open-viewer mode (set GW_AUTH_PASSWORD_HASH "
                     "to require login)")
 
-    # Unset webhook = notifications are a no-op, so an existing install keeps
-    # working. The URL is a secret: WebhookNotifier never logs it.
-    notifier = WebhookNotifier(os.environ.get("GW_DISCORD_WEBHOOK", ""))
+    # Runtime settings file: where the viewer's webhook card persists. In the
+    # container this is the mounted ./state dir (compose.yaml); on the bench
+    # it is the settings.json next to compose.yaml. Both are git-ignored.
+    sp = os.environ.get("GW_SETTINGS_FILE", "").strip()
+    settings_path = pathlib.Path(sp) if sp else HERE.parent / "settings.json"
+
+    # Precedence: an explicit value from the settings file (set on the page,
+    # "" = deliberately cleared there) wins over GW_DISCORD_WEBHOOK from .env,
+    # which stays the bootstrap default for an install that never opened the
+    # settings card. The URL is a secret: never logged, only the source is.
+    settings = load_settings()
+    if SETTINGS_KEY_WEBHOOK in settings:
+        url = str(settings.get(SETTINGS_KEY_WEBHOOK) or "").strip()
+        source = f"settings file {settings_path.name}"
+    else:
+        url = os.environ.get("GW_DISCORD_WEBHOOK", "").strip()
+        source = "GW_DISCORD_WEBHOOK"
+    notifier = WebhookNotifier(url)
+    log.info("discord webhook %s (%s)",
+             f"configured from {source}" if url else "not configured", source)
 
     host = os.environ.get("GW_BIND", "0.0.0.0")
     port = int(os.environ.get("GW_PORT", "8091"))

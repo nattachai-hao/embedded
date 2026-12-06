@@ -17,6 +17,7 @@ Legacy instance (no GW_AUTH_PASSWORD_HASH — must behave exactly as before):
   * board1 telemetry with missing fields -> ack "bad b1 fields", no relay
   * board1 telemetry with all fields -> relayed to board2 behind a src tag
   * board2 disconnect -> viewers get board2:false
+  * /settings/notify: GET open (not configured), POST refused without login
 
 Auth instance (login enforced):
   * no session: / -> 302 /login, WS upgrade -> 401
@@ -27,6 +28,10 @@ Auth instance (login enforced):
   * X-GW-Token header upgrade (no cookie) can send cmds; a wrong one gets 401
   * cross-origin POST /login -> 403, matching Origin -> 303
   * 10 failures -> 11th attempt in the window -> 429
+  * webhook settings: pre-written settings file wins over the env at startup,
+    GET needs a session (401), bad URL -> 400, valid URL -> configured + hint
+    + persisted, test POST fails cleanly on an unreachable webhook, clearing
+    persists; the URL itself never reaches the log
 
 Usage: .venv/bin/python tools/selftest.py
 """
@@ -55,6 +60,11 @@ AUTH_PORT = 18092
 AUTH_EMAIL = "ops@example.test"
 AUTH_PASSWORD = "selftest-password-1f7a"
 SESSION_SECRET = "selftest-session-secret-9b2c"
+# Shape-valid but pointing nowhere: startup precedence + runtime writes use it,
+# and its POSTs must fail cleanly (never reach a real Discord channel).
+SETTINGS_URL = "https://discord.com/api/webhooks/9876543210/selftesttoken"
+# Set by main(): the auth instance's settings file, read back after writes.
+auth_settings: pathlib.Path | None = None
 
 failures: list[str] = []
 checks = 0
@@ -140,6 +150,27 @@ async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
                 ok("GET / serves the viewer page", f"{len(body)} bytes")
             else:
                 bad("GET / serves the viewer page", f"status={r.status}")
+
+        # --- webhook settings: readable open, writable never -----------------
+        r = await session.get(f"{base}/settings/notify")
+        body = await r.json()
+        if r.status == 200 and body.get("configured") is False and body.get("hint") == "":
+            ok("legacy GET /settings/notify is open and reports not configured")
+        else:
+            bad("legacy GET /settings/notify is open and reports not configured",
+                f"status={r.status} body={body}")
+        r = await session.post(f"{base}/settings/notify",
+                               json={"url": SETTINGS_URL})
+        if r.status == 403:
+            ok("legacy settings POST refused (no browser credential)")
+        else:
+            bad("legacy settings POST refused (no browser credential)",
+                f"status={r.status}")
+        r = await session.post(f"{base}/settings/notify/test")
+        if r.status == 403:
+            ok("legacy webhook test POST refused too")
+        else:
+            bad("legacy webhook test POST refused too", f"status={r.status}")
 
         viewer = await session.ws_connect(f"{wsbase}/ws/viewer")
         status = await expect(viewer, lambda m: m.get("type") == "status", "viewer status on connect")
@@ -385,6 +416,89 @@ async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
             else:
                 bad("GET / with session serves the viewer page", f"status={r.status}")
 
+        # --- discord webhook settings ---------------------------------------
+        r = await raw.get(f"{base}/settings/notify")
+        if r.status == 401:
+            ok("GET /settings/notify without session -> 401", str(r.status))
+        else:
+            bad("GET /settings/notify without session -> 401", f"status={r.status}")
+        r = await raw.post(f"{base}/settings/notify", json={"url": ""})
+        if r.status == 401:
+            ok("POST /settings/notify without session -> 401", str(r.status))
+        else:
+            bad("POST /settings/notify without session -> 401", f"status={r.status}")
+
+        r = await session.get(f"{base}/settings/notify")
+        body = await r.json()
+        if r.status == 200 and body.get("configured") is True and body.get("hint") == "…oken":
+            ok("pre-written settings file is live at startup (beats GW_DISCORD_WEBHOOK)",
+               json.dumps(body))
+        else:
+            bad("pre-written settings file is live at startup (beats GW_DISCORD_WEBHOOK)",
+                f"status={r.status} body={body}")
+
+        r = await session.post(f"{base}/settings/notify", json={"url": SETTINGS_URL},
+                               headers={"Origin": "https://evil.example"})
+        if r.status == 403:
+            ok("cross-origin settings POST -> 403", f"status={r.status}")
+        else:
+            bad("cross-origin settings POST -> 403", f"status={r.status}")
+
+        r = await session.post(f"{base}/settings/notify", json={"nope": 1})
+        if r.status == 400:
+            ok("settings POST without a url field -> 400", f"status={r.status}")
+        else:
+            bad("settings POST without a url field -> 400", f"status={r.status}")
+        r = await session.post(f"{base}/settings/notify", json={"url": "nope"})
+        body = await r.json()
+        if r.status == 400 and "webhook" in str(body.get("error", "")):
+            ok("malformed webhook URL -> 400 with a reason", json.dumps(body))
+        else:
+            bad("malformed webhook URL -> 400 with a reason",
+                f"status={r.status} body={body}")
+
+        r = await session.post(f"{base}/settings/notify", json={"url": SETTINGS_URL},
+                               headers={"Origin": base})
+        body = await r.json()
+        if (r.status == 200 and body.get("ok") is True
+                and body.get("configured") is True and body.get("hint") == "…oken"):
+            ok("valid webhook POST -> ok, configured, masked hint", json.dumps(body))
+        else:
+            bad("valid webhook POST -> ok, configured, masked hint",
+                f"status={r.status} body={body}")
+        data = json.loads(auth_settings.read_text())
+        if data.get("discord_webhook") == SETTINGS_URL:
+            ok("posted URL persisted to the settings file")
+        else:
+            bad("posted URL persisted to the settings file", json.dumps(data))
+
+        r = await session.post(f"{base}/settings/notify/test", headers={"Origin": base})
+        body = await r.json()
+        if r.status == 200 and body.get("ok") is False and body.get("detail"):
+            ok("webhook test to an unreachable URL fails cleanly", json.dumps(body))
+        else:
+            bad("webhook test to an unreachable URL fails cleanly",
+                f"status={r.status} body={body}")
+
+        r = await session.post(f"{base}/settings/notify", json={"url": ""},
+                               headers={"Origin": base})
+        body = await r.json()
+        if r.status == 200 and body.get("configured") is False:
+            ok("clearing the webhook -> configured false", json.dumps(body))
+        else:
+            bad("clearing the webhook -> configured false",
+                f"status={r.status} body={body}")
+        data = json.loads(auth_settings.read_text())
+        if data.get("discord_webhook") == "":
+            ok("cleared value persists as an empty string")
+        else:
+            bad("cleared value persists as an empty string", json.dumps(data))
+        r = await session.post(f"{base}/settings/notify/test", headers={"Origin": base})
+        if r.status == 400:
+            ok("webhook test with nothing configured -> 400", f"status={r.status}")
+        else:
+            bad("webhook test with nothing configured -> 400", f"status={r.status}")
+
         # --- tampered and expired cookies -----------------------------------
         tampered = cookie[:-4] + ("aaaa" if not cookie.endswith("aaaa") else "bbbb")
         async with raw.get(f"{base}/", cookies={SESSION_COOKIE: tampered},
@@ -521,10 +635,11 @@ async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
         else:
             bad(label, "log line not found")
     # Secrets and submitted values must never reach the log.
-    if AUTH_PASSWORD not in log_text and AUTH_EMAIL not in log_text:
-        ok("no email or password in the log")
+    if (AUTH_PASSWORD not in log_text and AUTH_EMAIL not in log_text
+            and SETTINGS_URL not in log_text):
+        ok("no email, password or webhook URL in the log")
     else:
-        bad("no email or password in the log", "submitted value present")
+        bad("no email, password or webhook URL in the log", "submitted value present")
     if "Traceback" in log_text:
         bad("no traceback in auth server log", "see log")
     else:
@@ -532,7 +647,12 @@ async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
 
 
 def spawn(port: int, extra_env: dict, log_file) -> subprocess.Popen:
-    env = dict(os.environ, GW_TOKEN=TOKEN, GW_PORT=str(port), GW_BIND="127.0.0.1")
+    env = dict(os.environ, GW_TOKEN=TOKEN, GW_PORT=str(port), GW_BIND="127.0.0.1",
+               # Explicit empties keep a developer's own .env (read via
+               # load_dotenv) from configuring the notifier: the legacy run's
+               # pir 0->1 frame would otherwise post a real "Motion detected"
+               # to the real Discord channel.
+               GW_DISCORD_WEBHOOK="")
     env.update(extra_env)
     return subprocess.Popen(
         [sys.executable, str(APP)],
@@ -552,6 +672,7 @@ def stop(proc: subprocess.Popen) -> None:
 
 
 def main() -> int:
+    global auth_settings
     for port in (PORT, AUTH_PORT):
         if not free_port(port):
             raise SystemExit(f"port {port} is already in use")
@@ -565,13 +686,24 @@ def main() -> int:
     legacy_log = pathlib.Path(legacy_name)
     auth_log = pathlib.Path(auth_name)
 
-    # Explicit empties keep a developer's own .env from switching modes.
-    legacy_env = {"GW_AUTH_EMAIL": "", "GW_AUTH_PASSWORD_HASH": "", "GW_SESSION_SECRET": ""}
+    # Explicit empties keep a developer's own .env from switching modes; each
+    # instance gets its own settings file so a test write never lands in the
+    # repo (and the auth instance starts with one pre-written, proving the
+    # settings file beats the env at startup).
+    tmpdir = tempfile.mkdtemp(prefix="esp32-gw-selftest-")
+    legacy_settings = pathlib.Path(tmpdir) / "legacy-settings.json"
+    auth_settings = pathlib.Path(tmpdir) / "auth-settings.json"
+    legacy_env = {"GW_AUTH_EMAIL": "", "GW_AUTH_PASSWORD_HASH": "", "GW_SESSION_SECRET": "",
+                  "GW_SETTINGS_FILE": str(legacy_settings)}
     auth_env = {
         "GW_AUTH_EMAIL": AUTH_EMAIL,
         "GW_AUTH_PASSWORD_HASH": hash_password(AUTH_PASSWORD),
         "GW_SESSION_SECRET": SESSION_SECRET,
+        "GW_SETTINGS_FILE": str(auth_settings),
     }
+    # The auth instance boots with this already on disk: the startup check
+    # then proves the settings file beats GW_DISCORD_WEBHOOK from .env.
+    auth_settings.write_text(json.dumps({"discord_webhook": SETTINGS_URL}))
 
     for port, extra_env, runner, log_path in (
         (PORT, legacy_env, run_legacy, legacy_log),

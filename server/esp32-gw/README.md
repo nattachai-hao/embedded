@@ -21,11 +21,11 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 
 | Path | Purpose |
 |---|---|
-| `app/main.py` | the whole relay (aiohttp): viewer, login/session, health, both board sockets |
+| `app/main.py` | the whole relay (aiohttp): viewer, login/session, health, both board sockets, webhook settings endpoints |
 | `app/auth.py` | scrypt password check, signed `gw_sess` cookie, per-IP login throttle. Stdlib only |
 | `app/hash_password.py` | prompts twice, prints a `GW_AUTH_PASSWORD_HASH` value. Stdlib only |
-| `app/notify.py` | Discord alerts: `AlertState` (transition detection) + `WebhookNotifier` (queue, dedupe, retry). Stdlib only |
-| `app/viewer.html` | single-page ops dashboard; the signed-in session is the only credential (no token box — TURBO is capability-flagged; charts keep a hoverable 30 min history (1m/5m/30m window) |
+| `app/notify.py` | Discord alerts: `AlertState` (transition detection) + `WebhookNotifier` (queue, dedupe, retry, runtime `set_url`, `send_test`). Stdlib only |
+| `app/viewer.html` | single-page ops dashboard; the signed-in session is the only credential (no token box — TURBO is capability-flagged; charts keep a hoverable 30 min history (1m/5m/30m window); Discord webhook card |
 | `app/login.html` | the sign-in form served by `GET /login` |
 | `app/Dockerfile` | `python:3.12-alpine` + aiohttp, uid 1000, read-only-compatible |
 | `compose.yaml` | loopback publish, healthcheck, log caps, env from `.env` |
@@ -35,7 +35,8 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 | `tools/test_notify.py` | offline Discord test: fake endpoint, no aiohttp, no boards |
 | `tools/smoke.py` | same contract against an already-running gateway (local or tunnel) |
 | `tools/fake_board2.py` | bench board: hello + 1 s telemetry, applies fan cmds, acks |
-| `tools/viewer_dom_test.js` | jsdom check of the viewer's render + feature detection |
+| `tools/viewer_dom_test.js` | jsdom check of the viewer's render + feature detection + webhook card |
+| `settings.json` | runtime settings written by the page (git-ignored, 0600; `state/settings.json` in the container) |
 
 ## Run locally
 
@@ -153,20 +154,47 @@ inject telemetry. Locking the boards down needs a firmware-side credential.
 
 ## Notifications (Discord)
 
-The gateway owns alerting; firmware is unchanged. Set one env var in `.env`
-(next to `compose.yaml`) and restart:
+The gateway owns alerting; firmware is unchanged. Alerts read Board 2's
+telemetry, so nothing changes on the boards.
 
-```sh
-GW_DISCORD_WEBHOOK=https://discord.com/api/webhooks/<id>/<token>
-```
+### Webhook settings on the page (Discord webhook card)
+
+The viewer's **Discord webhook** card is the primary way to manage the URL —
+no shell, no restart:
+
+| Control | What it does |
+|---|---|
+| URL field | paste the channel webhook URL; **Show** unhides it while typing |
+| **Save** | validates the URL shape, applies it immediately, persists it |
+| **Send test** | one synchronous probe POST; the card shows delivered / failed |
+| **Clear** | deletes the stored URL; alerts stop until a new one is set |
+
+The status line shows `configured · ends <last 4 chars of the token>` — the
+URL itself is never sent back to the browser or logged.
+
+HTTP surface (session required for both POSTs, `Origin` checked like login):
+
+| Request | Result |
+|---|---|
+| `GET /settings/notify` | `{"configured": bool, "hint": "…abcd"}` — open read when login is off |
+| `POST /settings/notify` | `{"url": "https://discord.com/api/webhooks/<id>/<token>"}` set/replace; `{"url": ""}` clears; anything not matching that shape is a 400 |
+| `POST /settings/notify/test` | one probe POST, bypassing queue/dedupe/rate limit; `{"ok": true/false, "detail": …}` |
+
+Persistence: the URL is written to the JSON **settings file**
+(`GW_SETTINGS_FILE`, default `settings.json` next to `compose.yaml`; the
+container mounts `./state` and uses `/data/settings.json`), atomically with
+`0600`. That file's value wins over `GW_DISCORD_WEBHOOK` from `.env` at every
+restart, so what the page saved is what boots. The env var stays the
+bootstrap default for an install that never opened the card.
+
+Legacy mode (login disabled) has no browser credential, so both POSTs answer
+`403` there and the card is read-only — the same rule as legacy cmds being
+dropped. URL shape is validated before anything is saved or POSTed.
 
 The URL is a bearer secret: anyone holding it can post to that channel. It
-lives only in `.env` (0600, git-ignored); `.env.example` shows a commented
-placeholder. It is never written to a log line — `notify.py` logs only the
-event kind and an HTTP status code.
-
-Unset, notifications are a no-op: the notifier is created disabled, no thread
-starts, and every existing behaviour is unchanged.
+lives only in the settings file / `.env` (0600, git-ignored); `.env.example`
+shows a commented placeholder. It is never written to a log line — `notify.py`
+logs only the event kind and an HTTP status code.
 
 What triggers a message (all read from Board 2's telemetry, so nothing changes
 on the boards):
@@ -195,20 +223,27 @@ started on an ephemeral local port:
 python3 tools/test_notify.py
 ```
 
-Deploy note: `compose.yaml` already forwards `GW_DISCORD_WEBHOOK` (and the three
-`GW_AUTH_*` vars) into the container, and `app/Dockerfile` copies `notify.py`
-and `auth.py`; nothing else is needed for these features in the container.
+Deploy note: `compose.yaml` already forwards `GW_DISCORD_WEBHOOK` (and the
+three `GW_AUTH_*` vars) into the container, mounts `./state` for the runtime
+settings file, and `app/Dockerfile` copies `notify.py` and `auth.py`.
 
 ## Deploy (home server)
 
 ```sh
 rsync -az --delete --exclude '.venv' --exclude '.env' --exclude '__pycache__' \
+  --exclude 'state' \
   ./ siravid.cloudflare:/srv/apps/esp32-gw/
+ssh siravid.cloudflare 'mkdir -p /srv/apps/esp32-gw/state && chown 1000:1000 /srv/apps/esp32-gw/state'
 scp .env siravid.cloudflare:/srv/apps/esp32-gw/.env
 ssh siravid.cloudflare 'chmod 600 /srv/apps/esp32-gw/.env && \
   cd /srv/apps/esp32-gw && docker compose up -d --build'
 curl -sS http://127.0.0.1:8091/health   # on the server
 ```
+
+`state/` must exist and be writable by uid 1000 (the container user) before
+the first boot with the webhook card — the container writes
+`state/settings.json` there; `rsync --exclude 'state'` keeps the server's copy
+from being deleted on redeploy.
 
 `GW_TOKEN` rotation: edit `/srv/apps/esp32-gw/.env`, then
 `docker compose up -d` (restart re-reads it). Update the phone/cheat-sheet copy.

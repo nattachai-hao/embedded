@@ -243,6 +243,8 @@
   }
   .muted { color: var(--muted); font-size: 12.5px; }
   .fine { color: var(--dim); font-size: 11.5px; margin: 10px 0 0; }
+  #whState.ok { color: var(--ok); }
+  #whState.bad { color: var(--bad); }
 
   /* ---------- service health ---------- */
   .svc {
@@ -365,6 +367,14 @@
             <path d="M4.5 6.5l2 2-2 2M8.5 10.5h3" stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
           Activity
+        </a>
+        <a href="#discord">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M3 6.5a5 5 0 0 1 10 0c0 3-1.2 5.4-2.3 6.5l-1-1.6a3.9 3.9 0 0 1-3.4 0l-1 1.6C4.2 11.9 3 9.5 3 6.5z" stroke-linejoin="round"/>
+            <circle cx="6.4" cy="7" r="0.9" fill="currentColor" stroke="none"/>
+            <circle cx="9.6" cy="7" r="0.9" fill="currentColor" stroke="none"/>
+          </svg>
+          Discord webhook
         </a>
       </div>
     </nav>
@@ -543,6 +553,37 @@
             Commands are sent over this browser's signed-in session.
           </p>
         </div>
+      </div>
+    </section>
+
+    <section id="discord">
+      <div class="sec-head">
+        <h2>Discord webhook</h2>
+        <span class="hint">Alerts post to one channel webhook · saved on the gateway</span>
+      </div>
+
+      <div class="card">
+        <h3>Webhook</h3>
+        <div class="field-row">
+          <label class="sr-only" for="whUrl">Webhook URL</label>
+          <input type="password" id="whUrl" placeholder="https://discord.com/api/webhooks/…" autocomplete="off">
+          <button id="whShow" title="Show or hide the URL while typing">Show</button>
+        </div>
+        <div class="field-row" style="margin-top:10px">
+          <button id="whSave" disabled>Save</button>
+          <button id="whTest" disabled>Send test</button>
+          <button id="whClear" disabled>Clear</button>
+          <span class="muted" id="whState">…</span>
+        </div>
+        <p class="fine" id="whLegacyNote" style="display:none">
+          Sign-in is disabled on this gateway, so webhook settings are read-only here.
+        </p>
+        <p class="fine">
+          Alerts: motion, fan on/off and mode changes, AI decision changes, boards going
+          offline, and new firmware. The URL is a bearer secret — it is never shown back
+          or logged; only its last 4 characters identify it. Saved on the gateway, so it
+          survives restarts.
+        </p>
       </div>
     </section>
 
@@ -1281,7 +1322,7 @@ if (typeof IntersectionObserver !== "undefined") {
       });
     }
   }, { rootMargin: "-15% 0px -65% 0px" });
-  ["overview", "sensors", "control", "health", "activity"].forEach((id) => {
+  ["overview", "sensors", "control", "discord", "health", "activity"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) io.observe(el);
   });
@@ -1299,6 +1340,101 @@ setInterval(() => {
   pushBars();
 }, 1000);
 
+/* ---------- discord webhook settings ---------- */
+function whRender(status) {
+  const el = $("whState");
+  el.classList.remove("ok", "bad");
+  const on = !!status.configured;
+  el.textContent = on ? "configured" + (status.hint ? " · ends " + status.hint : "")
+                      : "not configured";
+  if (on) el.classList.add("ok");
+  $("whTest").disabled = !on;
+  $("whClear").disabled = !on;
+}
+
+function whSaveDisabledSync() {
+  $("whSave").disabled = !$("whUrl").value.trim();
+}
+
+async function whPost(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  return Object.assign({ status: r.status }, data);
+}
+
+$("whUrl").addEventListener("input", whSaveDisabledSync);
+
+$("whShow").addEventListener("click", () => {
+  const inp = $("whUrl");
+  const showing = inp.type === "text";
+  inp.type = showing ? "password" : "text";
+  $("whShow").textContent = showing ? "Show" : "Hide";
+});
+
+$("whSave").addEventListener("click", async () => {
+  const url = $("whUrl").value.trim();
+  if (!url) return;
+  const res = await whPost("/settings/notify", { url });
+  if (res.ok) {
+    $("whUrl").value = "";
+    whSaveDisabledSync();
+    whRender(res);
+    logLine("webhook saved" + (res.hint ? " · ends " + res.hint : ""));
+  } else {
+    logLine("webhook save failed: " + (res.error || "HTTP " + res.status));
+  }
+});
+
+$("whTest").addEventListener("click", async () => {
+  const el = $("whState");
+  el.classList.remove("ok", "bad");
+  el.textContent = "sending test…";
+  const res = await whPost("/settings/notify/test");
+  if (res.ok) {
+    el.textContent = "test delivered ✓";
+    el.classList.add("ok");
+    logLine("webhook test delivered");
+  } else {
+    el.textContent = "test failed — " + (res.detail || res.error || "check the gateway log");
+    el.classList.add("bad");
+    logLine("webhook test failed: " + (res.detail || res.error || "HTTP " + res.status));
+  }
+});
+
+$("whClear").addEventListener("click", async () => {
+  if (!window.confirm("Clear the saved webhook? Alerts stop until a new one is set.")) return;
+  const res = await whPost("/settings/notify", { url: "" });
+  if (res.ok) {
+    whRender(res);
+    logLine("webhook cleared");
+  } else {
+    logLine("webhook clear failed: " + (res.error || "HTTP " + res.status));
+  }
+});
+
+async function whInit() {
+  if (!authOn) {
+    $("whState").textContent = "read-only — sign-in is disabled on this gateway";
+    $("whSave").disabled = $("whTest").disabled = $("whClear").disabled = true;
+    $("whShow").disabled = true;
+    $("whLegacyNote").style.display = "";
+    return;
+  }
+  try {
+    const r = await fetch("/settings/notify");
+    const s = await r.json();
+    if (r.status === 200) whRender(s);
+    else $("whState").textContent = "settings unavailable (HTTP " + r.status + ")";
+  } catch {
+    $("whState").textContent = "settings unavailable";
+  }
+}
+
 // /health says which mode this gateway runs. The viewer is session-only now:
 // no token box in either mode, so against a legacy (auth-off) gateway browser
 // commands have no credential to ride — say that plainly instead of implying
@@ -1314,6 +1450,7 @@ function init() {
   }
   drawHealth();
   connect();
+  whInit();
 }
 
 fetch("/health")

@@ -184,6 +184,47 @@ class WebhookNotifier:
         if self._thread is not None:
             self._thread.join(timeout=self._timeout + 1)
 
+    def set_url(self, url: str) -> None:
+        """Swap the webhook at runtime (the viewer settings endpoint).
+
+        Unlike close(), a swap does not re-send queued events to the new URL:
+        close() first drains the queue to the *old* webhook (events already
+        accepted belong to it), then the queue and rate-limit state reset for
+        the new one. An empty url disables notifications again.
+        """
+        url = (url or "").strip()
+        if url == self.url:
+            return
+        self._closed.set()
+        if self._thread is not None:
+            self._thread.join(timeout=self._timeout + 1)
+        self.url = url
+        self._queue = queue.Queue()
+        self._last_sent = {}
+        self._closed.clear()
+        if self.enabled:
+            self._thread = threading.Thread(
+                target=self._run, name="discord-notify", daemon=True)
+            self._thread.start()
+            log.info("discord webhook updated (url redacted)")
+        else:
+            self._thread = None
+            log.info("discord webhook cleared; notifications are a no-op")
+
+    def send_test(self, text: str = "esp32-gw test notification") -> tuple[bool, str]:
+        """One synchronous probe POST, bypassing queue, dedupe and rate limit."""
+        if not self.enabled:
+            return False, "no webhook configured"
+        outcome = self._post(
+            json.dumps({"content": text}).encode("utf-8"),
+            NotifyEvent("test", text, "test", time.time()))
+        if outcome == "ok":
+            return True, "delivered"
+        # _post already logged the HTTP status / error type; say it in words.
+        return False, ("discord did not respond — check the gateway log"
+                       if outcome == "retry" else
+                       "discord rejected it — check the gateway log")
+
     def _run(self) -> None:
         while not self._closed.is_set() or not self._queue.empty():
             try:
