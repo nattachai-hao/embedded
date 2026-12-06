@@ -192,7 +192,6 @@
   .spark.sound { color: #a78bfa; }
   .spark.mq { color: #f08a4b; }
   .spark.fan { color: #a3a3a3; }
-  .spark.lux { color: #f5b544; }
   /* Shared hover read-out for the sparklines; fixed so tile overflow can't clip it. */
   #sparkTip {
     display: none; position: fixed; z-index: 50; pointer-events: none;
@@ -504,7 +503,7 @@
           <div class="sub" id="pirSub">Board 1 · motion</div>
         </div>
 
-        <div class="tile with-spark">
+        <div class="tile">
           <div class="label">Light
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
               <circle cx="8" cy="8" r="2.6"/>
@@ -512,10 +511,7 @@
             </svg>
           </div>
           <div class="value" id="lux">—</div>
-          <div class="sub">lux · Board 1</div>
-          <div class="spark lux"><svg viewBox="0 0 100 34" preserveAspectRatio="none">
-            <path class="area"/><path class="line"/><line class="hover" x1="-10" y1="0" x2="-10" y2="34"/>
-          </svg></div>
+          <div class="sub">digital DO · Board 1</div>
         </div>
       </div>
     </section>
@@ -659,7 +655,6 @@ const SPARKS = {
   fanPercent:  { sel: ".spark.fan",   label: "Fan",          unit: " %",  digits: 0 },
   temperature: { sel: ".spark.temp",  label: "Temperature",  unit: " °C", digits: 1 },
   humidity:    { sel: ".spark.hum",   label: "Humidity",     unit: " %",  digits: 1 },
-  lux:         { sel: ".spark.lux",   label: "Light",        unit: " lx", digits: 0 },
 };
 const hist = {};
 for (const k of Object.keys(SPARKS)) hist[k] = [];
@@ -1102,7 +1097,22 @@ function renderTelemetry(t) {
   $("temperature").textContent = fmt(t.temperature, 1, " °C");
   $("humidity").textContent = fmt(t.humidity, 1, " %");
   $("pir").textContent = t.pir === null || t.pir === undefined ? "—" : (Number(t.pir) ? "MOTION" : "clear");
-  $("lux").textContent = fmt(t.lux, 0, " lx");
+  // Light headline is the Board 1 digital-DO state ("ON or OFF"); Board 1 sends
+  // lux as 1.0/0.0 for wire compatibility (Board 2's validator wants a float).
+  // Old numeric firmware/history still renders, as the raw value, like before.
+  // Only real numbers/booleans map to ON/OFF: lux null (Board 1 offline) is
+  // Number(null) === 0 in JS and must stay "—".
+  const luxNum = typeof t.lux === "number" ? t.lux
+               : typeof t.lux === "boolean" ? (t.lux ? 1 : 0)
+               : NaN;
+  if (luxNum === 1 || luxNum === 0) {
+    $("lux").textContent = luxNum === 1 ? "ON" : "OFF";
+    $("lux").classList.toggle("loud", luxNum === 1);
+    $("lux").classList.toggle("noloud", luxNum !== 1);
+  } else {
+    $("lux").textContent = t.lux === null || t.lux === undefined ? "—" : fmt(t.lux, 0, " lx");
+    $("lux").classList.remove("loud", "noloud");
+  }
 
   for (const k of Object.keys(SPARKS)) {
     pushSample(hist[k], lastTelemetryAt, t[k]);

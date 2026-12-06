@@ -38,7 +38,7 @@ def telemetry(state: dict) -> str:
         "temperature": round(29 + 2 * math.sin(t / 20), 2),
         "humidity": round(60 + 3 * math.sin(t / 17), 1),
         "pir": int(t // 10) % 2,
-        "lux": round(150 + 40 * math.sin(t / 11), 1),
+        "lux": 1.0 if math.sin(t / 7) > 0 else 0.0,  # digital DO: light ON/OFF
         "fw": state["fw"],
         **({"caps": "turbo"} if state["caps"] else {}),
     })

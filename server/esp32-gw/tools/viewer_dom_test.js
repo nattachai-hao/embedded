@@ -104,7 +104,7 @@ const baseTelemetry = {
   type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good", soundDb: 41.2,
   soundDetected: true,
   fanMode: "auto", fanPercent: 0, board1Online: true,
-  temperature: 31.5, humidity: 62, pir: 1, lux: 180,
+  temperature: 31.5, humidity: 62, pir: 1, lux: 1,
 };
 
 setTimeout(() => {
@@ -129,6 +129,28 @@ setTimeout(() => {
   ok("firmware row shows 2.0.0", $("fw2Row").textContent === "2.0.0", $("fw2Row").textContent);
   ok("no caps -> TURBO hidden", $("turboBtn").style.display === "none", $("turboBtn").style.display);
   ok("temperature tile renders", $("temperature").textContent.startsWith("31.5"), $("temperature").textContent);
+  // Light headline: Board 1's digital-DO state (lux wire field 1.0/0.0).
+  ok("light tile headline ON (1.0)", $("lux").textContent === "ON", $("lux").textContent);
+  ok("ON headline is warm", $("lux").classList.contains("loud") && !$("lux").classList.contains("noloud"),
+     $("lux").className);
+  ok("no light sparkline (ON/OFF tile)", w.document.querySelector(".spark.lux") === null, "");
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: 0.0 });
+  ok("light tile headline OFF (0.0)", $("lux").textContent === "OFF", $("lux").textContent);
+  ok("OFF headline is dim", $("lux").classList.contains("noloud") && !$("lux").classList.contains("loud"),
+     $("lux").className);
+  // Old numeric firmware/history frames (real lux values) still render.
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: 180 });
+  ok("old numeric lux renders as the raw value", $("lux").textContent === "180 lx", $("lux").textContent);
+  // lux null (Board 1 offline) must stay a dash, never "OFF" (Number(null) === 0).
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: null });
+  ok("lux null -> dash, not OFF", $("lux").textContent === "—" && !$("lux").classList.contains("noloud"),
+     $("lux").textContent + " / " + $("lux").className);
+  // Boolean producers map too.
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: true });
+  ok("light tile reads boolean true as ON", $("lux").textContent === "ON", $("lux").textContent);
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: false });
+  ok("light tile reads boolean false as OFF", $("lux").textContent === "OFF", $("lux").textContent);
+  w.__emit({ ...baseTelemetry, fw: "2.0.0", lux: 1 });
   // Sound headline: binary loud state from the KY-037 DO field.
   ok("sound tile headline LOUD (true)", $("soundDb").textContent === "LOUD", $("soundDb").textContent);
   ok("LOUD headline is warm", $("soundDb").classList.contains("loud") && !$("soundDb").classList.contains("noloud"),

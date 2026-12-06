@@ -74,12 +74,27 @@ const char* serverURL = "http://" BOARD2_LAN_IP "/api/sensors";
 #define DHT_TYPE DHT22
 #define PIR_PIN 26
 
-// KY-018: S -> GPIO34, + -> 3.3V, - -> GND
+// Light sensor, digital output (module DO): S -> GPIO34, + -> 3.3V, - -> GND.
+// GPIO34 is input-only, so digitalRead is fine. The module's comparator drives
+// the pin to a fixed level per state — no ADC, no calibration constants.
 const int LIGHT_PIN = 34;
+// Digital level that means "light detected". Most LDR comparator modules pull
+// DO LOW in the light (LDR resistance drops with brightness); flip this one
+// constant if a module reads the other way — verified against a known-bright
+// room after flashing.
+const int LIGHT_ON_LEVEL = LOW;
 
-// ระดับแสงอ้างอิง 0-100 ไม่ใช่หน่วย lux จริง
-const int DARK_VALUE = 4095;
-const int BRIGHT_VALUE = 2000;
+// ===== PIR edge interrupt =====
+// The ISR only latches "a rising edge happened" + when. It never touches
+// Serial/mutexes/heap, and plain millis() is not formally FromISR-safe, so
+// the timestamp comes from xTaskGetTickCountFromISR(). The ISR can land a few
+// ms late while dht.read()/dhtPing() hold interrupts off — harmless, the PIR
+// module holds its output HIGH for seconds.
+// (Definition sits below struct Board1Readings: Arduino's .ino prototype
+// insertion puts auto-prototypes before the first function, and this would
+// otherwise become the first function — ahead of the struct.)
+volatile bool pirMotionPending = false;
+volatile uint32_t pirMotionAtMs = 0;
 
 // ===== Shared sensor snapshot =====
 // sensorTask copies in, loop()/commTask copy out — never hold the mutex across
@@ -88,7 +103,8 @@ const int BRIGHT_VALUE = 2000;
 struct Board1Readings {
   float temperature, humidity;
   bool  dhtOk;
-  int   pir, lightPercent;
+  int   pir;
+  bool  lightOn;             // digital light sensor: true = light detected
   uint32_t seq;              // sensorTask bumps every sample, identical or not
 };
 Board1Readings latestReadings = {};
@@ -145,6 +161,11 @@ bool dhtPresent = false;
 const unsigned long DHT_PROBE_INTERVAL_MS = 30000;
 unsigned long lastDhtProbe = 0;
 
+void IRAM_ATTR pirIsr() {
+  pirMotionAtMs = (uint32_t)xTaskGetTickCountFromISR() * portTICK_PERIOD_MS;
+  pirMotionPending = true;
+}
+
 // อ่านและส่งข้อมูลทุก 2 วินาที — 2 s is also the DHT22's minimum sampling
 // interval, so the sample tick and the telemetry tick share one cadence.
 const unsigned long SEND_INTERVAL = 2000;
@@ -186,12 +207,19 @@ Board1Readings readSensors() {
   r.seq = 0;                       // caller assigns seq under the mutex
 
   // ===== อ่าน PIR =====
-  r.pir = digitalRead(PIR_PIN);
+  // The interrupt latches edges the 2 s sampling could miss; the reported
+  // value is "level HIGH now OR an edge was latched since the last sample".
+  // Clear first: an edge landing mid-consume just re-latches for next tick.
+  bool motionLatched = false;
+  if (pirMotionPending) {
+    pirMotionPending = false;
+    motionLatched = true;
+    Serial.printf("PIR edge latched (t=%lu ms)\n", (unsigned long)pirMotionAtMs);
+  }
+  r.pir = (motionLatched || digitalRead(PIR_PIN) == HIGH) ? 1 : 0;
 
-  // ===== อ่าน KY-018 =====
-  int rawLight = analogRead(LIGHT_PIN);
-  r.lightPercent = map(rawLight, DARK_VALUE, BRIGHT_VALUE, 0, 100);
-  r.lightPercent = constrain(r.lightPercent, 0, 100);
+  // ===== อ่านแสง (digital DO) =====
+  r.lightOn = digitalRead(LIGHT_PIN) == LIGHT_ON_LEVEL;
 
   // ===== อ่าน DHT22 =====
   // Only read a sensor the boot probe actually found; see dhtPing().
@@ -213,10 +241,8 @@ Board1Readings readSensors() {
   Serial.print("PIR: ");
   Serial.println(r.pir ? "MOTION DETECTED" : "NO MOTION");
 
-  Serial.print("Light level: ");
-  Serial.print(r.lightPercent);
-  Serial.print("/100 | Raw: ");
-  Serial.println(rawLight);
+  Serial.print("Light: ");
+  Serial.println(r.lightOn ? "ON" : "OFF");
 
   // A dying data line returns frames that survive isnan (the bench saw 214 C),
   // so only a plausible reading replaces the last good sample. Gating the whole
@@ -360,7 +386,9 @@ void commTask(void *) {
           doc["humidity"] = r.humidity;
           doc["dhtOk"] = r.dhtOk;        // false = last good values above
           doc["pir"] = r.pir;
-          doc["lux"] = r.lightPercent;   // same field names Board 2 expects
+          // lux field kept for Board 2's validator (is<float>) and the viewer:
+          // the digital sensor now sends 1.0 = light ON, 0.0 = light OFF.
+          doc["lux"] = r.lightOn ? 1.0f : 0.0f;
           doc["fw"] = FIRMWARE_VERSION;
 
           String out;
@@ -372,7 +400,7 @@ void commTask(void *) {
         {
           // Gateway unreachable (or B1_LAN_ONLY): same data, same 4 fields as
           // always. sendData() itself reports the Wi-Fi-down case.
-          sendData(r.temperature, r.humidity, r.pir, r.lightPercent);
+          sendData(r.temperature, r.humidity, r.pir, r.lightOn ? 1 : 0);
         }
       }
     }
@@ -382,8 +410,10 @@ void commTask(void *) {
 }
 
 // Legacy transport, kept as the auto-failover backup and the B1_LAN_ONLY build.
+// lightOn arrives as 0/1; the JSON keeps the "lux" key (Board 2's legacy
+// endpoint validates the same four sensor fields).
 void sendData(float temperature, float humidity,
-              int pir, int lightPercent) {
+              int pir, int lightOn) {
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("WiFi disconnected - data not sent");
     return;
@@ -394,7 +424,7 @@ void sendData(float temperature, float humidity,
   doc["humidity"] = humidity;
   doc["pir"] = pir;
 
-  doc["lux"] = lightPercent;
+  doc["lux"] = lightOn;
   // Extra key only: Board 2's validator checks the four sensor fields.
   doc["fw"] = FIRMWARE_VERSION;
 
@@ -592,14 +622,14 @@ void setup() {
   Serial.printf("FW %s v%s\n", FIRMWARE_BOARD_ID, FIRMWARE_VERSION);
 
   pinMode(PIR_PIN, INPUT);
+  attachInterrupt(digitalPinToInterrupt(PIR_PIN), pirIsr, RISING);
   dht.begin();
   dhtPresent = dhtPing();
   lastDhtProbe = millis();
   Serial.printf("DHT22 on GPIO%d: %s\n", DHT_PIN,
                 dhtPresent ? "responding" : "NO RESPONSE - telemetry paused");
 
-  analogReadResolution(12);
-  analogSetPinAttenuation(LIGHT_PIN, ADC_11db);
+  pinMode(LIGHT_PIN, INPUT);
 
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -615,7 +645,7 @@ void setup() {
   Serial.println(" (legacy POST as failover)");
 #endif
   Serial.println("PIR needs about 30-60 seconds to stabilize");
-  Serial.println("KY-018: GPIO34 | Light level: 0-100");
+  Serial.println("Light: GPIO34 digital DO | Light: ON/OFF");
 
   // Final task split: sampling in sensorTask, pump+send in commTask, OTA in
   // otaTask. sensorTask first: it publishes the seq the others gate on.
