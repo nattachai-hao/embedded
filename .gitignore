@@ -15,3 +15,7 @@ WiFiSecrets.h
 
 # Python bytecode
 __pycache__/
+
+# Serial observation: timestamped board logs + local port mapping
+tools/observe-serial/logs/
+tools/observe-serial/boards.conf
