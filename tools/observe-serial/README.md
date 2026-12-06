@@ -23,6 +23,7 @@ cd tools/observe-serial
 ./observe.sh resume board2       # restart the monitor in the same pane
 ./observe.sh restart board2      # pause + resume
 ./observe.sh stop                # kill the session, release all ports
+./observe.sh add board2 /dev/cu.usbserial-3   # new board on a running session
 tmux attach -t boards            # watch live yourself (the agent reads the same panes)
 ```
 

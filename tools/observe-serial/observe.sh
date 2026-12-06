@@ -182,6 +182,22 @@ cmd_restart() {
   cmd_resume "$board"
 }
 
+cmd_add() {
+  local board="${1:?usage: observe.sh add <board> <device>}" device="${2:?usage: observe.sh add <board> <device>}"
+  ensure_conf; ensure_session
+  window_exists "$board" && die "window '$board' already exists"
+  [ -e "$device" ] || die "device $device not present — plug the board in first"
+  if monitor_running "$board" "$device"; then die "$device is already held by pid $(holder_pid "$device")"; fi
+  grep -qE "^$board=" "$CONF" || printf '%s=%s\n' "$board" "$device" >> "$CONF"
+  mkdir -p "$LOGDIR"
+  local run_id log cmd; run_id="$(date +%Y%m%d-%H%M%S)"
+  log="$LOGDIR/${board}-${run_id}.log"
+  cmd="$(monitor_cmd "$board" "$device" "$log")"
+  tmux new-window -a -t "$SESSION" -n "$board" -c "$REPO_ROOT" "exec ${SHELL:-/bin/zsh}"
+  tmux send-keys -t "$SESSION:$board" "$cmd" Enter
+  echo "[observe] $board -> $device (log: $log)"
+}
+
 cmd_attach() { ensure_session; tmux attach-session -t "$SESSION"; }
 
 case "${1:-}" in
@@ -194,5 +210,6 @@ case "${1:-}" in
   resume)  shift; cmd_resume "$@" ;;
   restart) shift; cmd_restart "$@" ;;
   attach)  cmd_attach ;;
-  *) echo "usage: observe.sh {start|stop|status|read <board> [n]|log <board> [n]|pause <board>|resume <board>|restart <board>|attach}" >&2; exit 2 ;;
+  add)     shift; cmd_add "$@" ;;
+  *) echo "usage: observe.sh {start|stop|status|add <board> <device>|read <board> [n]|log <board> [n]|pause <board>|resume <board>|restart <board>|attach}" >&2; exit 2 ;;
 esac
