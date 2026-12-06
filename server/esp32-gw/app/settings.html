@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0a0a0a">
+<title>ESP32 Remote Ops — Discord webhook</title>
+<style>
+  :root {
+    --bg: #0a0a0a;
+    --sidebar: #0d0d0d;
+    --card: #141414;
+    --card2: #1b1b1b;
+    --line: #262626;
+    --line-soft: #1e1e1e;
+    --text: #ededed;
+    --muted: #8f8f8f;
+    --dim: #858585;
+    --faint: #4a4a4a;
+    --ok: #3ecf8e;
+    --warn: #f5b544;
+    --bad: #ff6b6b;
+    --accent: #5aa9e6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .app { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+
+  .sidebar {
+    position: sticky; top: 0; height: 100vh;
+    display: flex; flex-direction: column; gap: 22px;
+    padding: 16px 12px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 2px; text-decoration: none; color: inherit; }
+  .brand .mark {
+    width: 24px; height: 24px; border-radius: 7px; flex: 0 0 auto;
+    background: linear-gradient(140deg, #4ade9b, #219a68);
+    color: #04140d; font-weight: 800; font-size: 11px;
+    display: grid; place-items: center; letter-spacing: -.02em;
+  }
+  .brand b { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: -.01em; }
+  .brand span { display: block; font-size: 11px; color: var(--dim); }
+  .brand:hover b { color: var(--ok); }
+
+  .nav { display: flex; flex-direction: column; gap: 18px; }
+  .nav-group { display: flex; flex-direction: column; gap: 1px; }
+  .nav-label {
+    font-size: 10.5px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase;
+    color: var(--dim); padding: 0 10px 7px;
+  }
+  .nav a {
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 10px; border-radius: 7px;
+    color: var(--muted); text-decoration: none; font-size: 13px;
+    transition: background .12s, color .12s;
+  }
+  .nav a svg { flex: 0 0 auto; opacity: .75; }
+  .nav a:hover { background: var(--card2); color: var(--text); }
+  .nav a.active {
+    background: var(--card2); color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .nav a.active svg { opacity: 1; color: var(--ok); }
+
+  .sidebar-foot {
+    margin-top: auto; padding: 12px 10px 2px;
+    border-top: 1px solid var(--line-soft);
+    font-size: 11.5px; line-height: 1.5; color: var(--dim);
+  }
+
+  main { padding: 0 32px 64px; max-width: 860px; width: 100%; margin: 0 auto; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 16px 0 22px;
+  }
+  .crumbs { font-size: 12.5px; color: var(--dim); }
+  .crumbs b { color: var(--muted); font-weight: 500; }
+  .crumbs .slash { padding: 0 5px; color: var(--faint); }
+
+  .page-head { margin-bottom: 20px; }
+  h1 { margin: 0; font-size: 27px; font-weight: 600; letter-spacing: -.025em; }
+
+  button {
+    font: inherit; font-size: 13px; padding: 7px 12px;
+    border-radius: 8px; border: 1px solid var(--line);
+    background: var(--card2); color: var(--text); cursor: pointer;
+    transition: background .12s, border-color .12s, color .12s;
+  }
+  button:hover:not(:disabled) { background: #222; border-color: #3a3a3a; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  section { margin-top: 30px; }
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap; margin-bottom: 12px;
+  }
+  .sec-head h2 {
+    margin: 0; font-size: 12px; font-weight: 600;
+    letter-spacing: .09em; text-transform: uppercase; color: var(--muted);
+  }
+  .sec-head .hint { font-size: 11.5px; color: var(--dim); }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 15px; }
+  .card h3 {
+    margin: 0 0 12px; font-size: 11px; font-weight: 600;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--dim);
+  }
+  .field-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  input[type="password"], input[type="text"] {
+    font: inherit; flex: 1 1 200px; min-width: 0;
+    padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--line); background: #0f0f0f; color: var(--text);
+  }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .fine { color: var(--dim); font-size: 11.5px; margin: 10px 0 0; }
+  #whState.ok { color: var(--ok); }
+  #whState.bad { color: var(--bad); }
+
+  .alerts-list { margin: 10px 0 0; padding: 0; list-style: none; }
+  .alerts-list li {
+    padding: 3px 0; font-size: 12.5px; color: var(--muted);
+    display: flex; gap: 8px; align-items: baseline;
+  }
+  .alerts-list li::before {
+    content: ""; width: 5px; height: 5px; border-radius: 50%;
+    background: var(--ok); flex: 0 0 auto; transform: translateY(-2px);
+  }
+  .alerts-list code {
+    font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--dim);
+  }
+
+  #offlineNote {
+    display: none; margin: 0 0 16px; padding: 10px 14px;
+    background: #1c1010; border: 1px solid #4a2222; border-radius: 10px;
+    color: #f3b4b4; font-size: 13px; font-weight: 500;
+  }
+  #offlineNote.show { display: block; }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar {
+      position: static; height: auto; flex-direction: row; align-items: center;
+      gap: 14px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line);
+      padding: 10px 14px;
+    }
+    .brand span, .nav-label, .sidebar-foot { display: none; }
+    .nav { flex-direction: row; gap: 0; }
+    .nav-group { flex-direction: row; gap: 2px; }
+    .nav a { padding: 6px 10px; white-space: nowrap; }
+    main { padding: 0 16px 48px; }
+    h1 { font-size: 22px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <div class="mark">E</div>
+      <div><b>Remote Ops</b><span>esp32-gw</span></div>
+    </a>
+
+    <nav class="nav" aria-label="Sections">
+      <div class="nav-group">
+        <div class="nav-label">System</div>
+        <a href="/">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <rect x="2" y="2" width="5" height="5" rx="1.2"/><rect x="9" y="2" width="5" height="5" rx="1.2"/>
+            <rect x="2" y="9" width="5" height="5" rx="1.2"/><rect x="9" y="9" width="5" height="5" rx="1.2"/>
+          </svg>
+          Dashboard
+        </a>
+        <a href="/settings" class="active">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">
+            <path d="M3 6.5a5 5 0 0 1 10 0c0 3-1.2 5.4-2.3 6.5l-1-1.6a3.9 3.9 0 0 1-3.4 0l-1 1.6C4.2 11.9 3 9.5 3 6.5z" stroke-linejoin="round"/>
+            <circle cx="6.4" cy="7" r="0.9" fill="currentColor" stroke="none"/>
+            <circle cx="9.6" cy="7" r="0.9" fill="currentColor" stroke="none"/>
+          </svg>
+          Discord webhook
+        </a>
+      </div>
+    </nav>
+
+    <div class="sidebar-foot">
+      Settings are stored on the gateway and survive restarts.
+    </div>
+  </aside>
+
+  <main>
+    <div class="topbar">
+      <div class="crumbs">esp32-gw<span class="slash">/</span><b>settings</b></div>
+      <div class="top-actions">
+        <button id="logoutBtn" style="display:none">Log out</button>
+      </div>
+    </div>
+
+    <div class="page-head">
+      <h1>Discord webhook</h1>
+    </div>
+
+    <div id="offlineNote" role="alert">
+      Sign-in is disabled on this gateway — webhook settings are read-only here.
+    </div>
+
+    <section id="webhook">
+      <div class="sec-head">
+        <h2>Webhook</h2>
+        <span class="hint">One channel webhook · applied immediately, no restart</span>
+      </div>
+
+      <div class="card">
+        <h3>Channel URL</h3>
+        <div class="field-row">
+          <label class="sr-only" for="whUrl">Webhook URL</label>
+          <input type="password" id="whUrl" placeholder="https://discord.com/api/webhooks/…" autocomplete="off">
+          <button id="whShow" title="Show or hide the URL while typing">Show</button>
+        </div>
+        <div class="field-row" style="margin-top:10px">
+          <button id="whSave" disabled>Save</button>
+          <button id="whTest" disabled>Send test</button>
+          <button id="whClear" disabled>Clear</button>
+          <span class="muted" id="whState">…</span>
+        </div>
+        <p class="fine">
+          The URL is a bearer secret — it is never shown back or logged; only its last
+          4 characters identify it here. Saved on the gateway, so it survives restarts.
+        </p>
+      </div>
+    </section>
+
+    <section id="alerts">
+      <div class="sec-head">
+        <h2>What gets posted</h2>
+        <span class="hint">All read from Board 2's telemetry — no firmware change needed</span>
+      </div>
+
+      <div class="card">
+        <ul class="alerts-list">
+          <li>Motion starts (Board 1 PIR) — <code>Motion detected (Board 1 PIR)</code></li>
+          <li>Fan on / off, or mode change — <code>Fan on (65%) · Fan mode: manual</code></li>
+          <li>AI decision change — <code>AI decision: on</code></li>
+          <li>Board 1 or Board 2 goes offline — <code>Board 1 offline</code></li>
+          <li>New firmware after an OTA update — <code>board2 firmware now 2.1.0</code></li>
+        </ul>
+        <p class="fine">
+          Each alert kind is rate-limited to one post per 10 s, motion re-arms only after
+          30 s of quiet, and the first telemetry frame after a restart is silent.
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+let authOn = true;
+
+function whRender(status) {
+  const el = $("whState");
+  el.classList.remove("ok", "bad");
+  const on = !!status.configured;
+  el.textContent = on ? "configured" + (status.hint ? " · ends " + status.hint : "")
+                      : "not configured";
+  if (on) el.classList.add("ok");
+  $("whTest").disabled = !on;
+  $("whClear").disabled = !on;
+}
+
+function whSaveDisabledSync() {
+  $("whSave").disabled = !$("whUrl").value.trim();
+}
+
+async function whPost(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  return Object.assign({ status: r.status }, data);
+}
+
+$("whUrl").addEventListener("input", whSaveDisabledSync);
+
+$("whShow").addEventListener("click", () => {
+  const inp = $("whUrl");
+  const showing = inp.type === "text";
+  inp.type = showing ? "password" : "text";
+  $("whShow").textContent = showing ? "Show" : "Hide";
+});
+
+$("whSave").addEventListener("click", async () => {
+  const url = $("whUrl").value.trim();
+  if (!url) return;
+  const res = await whPost("/settings/notify", { url });
+  if (res.ok) {
+    $("whUrl").value = "";
+    whSaveDisabledSync();
+    whRender(res);
+  } else {
+    $("whState").classList.remove("ok");
+    $("whState").classList.add("bad");
+    $("whState").textContent = "save failed — " + (res.error || "HTTP " + res.status);
+  }
+});
+
+$("whTest").addEventListener("click", async () => {
+  const el = $("whState");
+  el.classList.remove("ok", "bad");
+  el.textContent = "sending test…";
+  const res = await whPost("/settings/notify/test");
+  if (res.ok) {
+    el.textContent = "test delivered ✓";
+    el.classList.add("ok");
+  } else {
+    el.textContent = "test failed — " + (res.detail || res.error || "check the gateway log");
+    el.classList.add("bad");
+  }
+});
+
+$("whClear").addEventListener("click", async () => {
+  if (!window.confirm("Clear the saved webhook? Alerts stop until a new one is set.")) return;
+  const res = await whPost("/settings/notify", { url: "" });
+  if (res.ok) {
+    whRender(res);
+  } else {
+    $("whState").classList.remove("ok");
+    $("whState").classList.add("bad");
+    $("whState").textContent = "clear failed — " + (res.error || "HTTP " + res.status);
+  }
+});
+
+$("logoutBtn").addEventListener("click", async () => {
+  try { await fetch("/logout", { method: "POST" }); } catch {}
+  location.href = "/login";
+});
+
+// /health picks the mode: legacy gateways have no browser credential, so the
+// whole card is read-only there (the POSTs would answer 403 anyway).
+function init() {
+  $("logoutBtn").style.display = authOn ? "" : "none";
+  if (!authOn) {
+    $("offlineNote").classList.add("show");
+    $("whState").textContent = "read-only — sign-in is disabled on this gateway";
+    $("whSave").disabled = $("whTest").disabled = $("whClear").disabled = true;
+    $("whShow").disabled = true;
+    return;
+  }
+  fetch("/settings/notify")
+    .then((r) => r.json())
+    .then((s) => whRender(s))
+    .catch(() => { $("whState").textContent = "settings unavailable"; });
+}
+
+fetch("/health")
+  .then((r) => r.json())
+  .then((h) => { authOn = h.auth !== false; })
+  .catch(() => {})
+  .finally(init);
+</script>
+</body>
+</html>

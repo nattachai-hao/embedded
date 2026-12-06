@@ -11,6 +11,7 @@ const path = require("path");
 const { JSDOM, VirtualConsole } = require("jsdom");
 
 const HTML = fs.readFileSync(path.join(__dirname, "..", "app", "viewer.html"), "utf8");
+const SETTINGS_HTML = fs.readFileSync(path.join(__dirname, "..", "app", "settings.html"), "utf8");
 
 // location.href = "/login" is intentionally unimplemented in jsdom; keep that
 // expected "not implemented: navigation" out of the report.
@@ -27,8 +28,8 @@ function ok(label, cond, detail) {
   else { fails++; console.log("FAIL  " + label + "  [" + detail + "]"); }
 }
 
-function build(authOn, opts = {}) {
-  const dom = new JSDOM(HTML, {
+function build(html, authOn, opts = {}) {
+  const dom = new JSDOM(html, {
     url: "https://env-gw.example/",
     runScripts: "dangerously",
     pretendToBeVisual: true,
@@ -97,7 +98,7 @@ function build(authOn, opts = {}) {
   return dom.window;
 }
 
-const w = build(false);            // legacy gateway: auth:false from /health
+const w = build(HTML, false);            // legacy gateway: auth:false from /health
 const $ = (id) => w.document.getElementById(id);
 const baseTelemetry = {
   type: "telemetry", mq135: 2450, mqScore: 82, mqLevel: "Good", soundDb: 41.2,
@@ -114,17 +115,14 @@ setTimeout(() => {
      $("log").textContent.includes("gateway login disabled"), $("log").textContent.split("\n").slice(0, 2).join(" / "));
   ok("legacy mode hides Log out", $("logoutBtn").style.display === "none", $("logoutBtn").style.display);
 
-  // ---- webhook card on a legacy gateway: visible, read-only, no fetches ----
-  ok("webhook card renders", !!$("whSave") && !!$("whUrl") && !!$("whTest") && !!$("whClear"),
-     "whSave/whUrl/whTest/whClear");
-  ok("legacy webhook controls are all disabled",
-     $("whSave").disabled && $("whTest").disabled && $("whClear").disabled,
-     `${$("whSave").disabled}/${$("whTest").disabled}/${$("whClear").disabled}`);
-  ok("legacy webhook state says read-only",
-     $("whState").textContent.includes("read-only"), $("whState").textContent);
-  ok("legacy shows the webhook note", $("whLegacyNote").style.display === "", "");
-  ok("legacy page never fetches /settings/notify", (w.__gets || []).length === 0,
-     JSON.stringify(w.__gets || []));
+  // ---- webhook settings live on the dedicated /settings page now ----------
+  ok("the dashboard has no inline webhook card",
+     $("whSave") === null && $("whUrl") === null && $("whState") === null, "");
+  const settingsLink = [...w.document.querySelectorAll(".nav a")]
+    .find((a) => a.getAttribute("href") === "/settings");
+  ok("sidebar links to the /settings page", !!settingsLink
+     && settingsLink.textContent.includes("Discord webhook"),
+     settingsLink && settingsLink.textContent.trim());
 
   // 2.0.0: fw shown, no TURBO
   w.__emit({ ...baseTelemetry, fw: "2.0.0" });
@@ -237,7 +235,7 @@ setTimeout(() => {
   ok("reconnect enables ota button", $("otaBtn").disabled === false, String($("otaBtn").disabled));
 
   // ---- login mode: no token UI, and cmds are sent bare --------------------
-  const wa = build(true, { status: { configured: true, hint: "…abcd" } });
+  const wa = build(HTML, true, { status: { configured: true, hint: "…abcd" } });
   const $a = (id) => wa.document.getElementById(id);
   const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
   setTimeout(async () => {
@@ -245,48 +243,6 @@ setTimeout(() => {
     ok("auth mode shows Log out", $a("logoutBtn").style.display === "", $a("logoutBtn").style.display);
     ok("auth mode note describes the login", $a("authNote").textContent.includes("login"),
        $a("authNote").textContent.trim().slice(0, 40));
-
-    // ---- webhook card on a login gateway: status fetch, save, test, clear --
-    ok("auth page fetches webhook status",
-       (wa.__gets || []).includes("/settings/notify"), JSON.stringify(wa.__gets || []));
-    ok("auth webhook state shows configured",
-       $a("whState").textContent.includes("configured"), $a("whState").textContent);
-    ok("test + clear enabled when configured",
-       !$a("whTest").disabled && !$a("whClear").disabled, "");
-    ok("save starts disabled with an empty input", $a("whSave").disabled, "");
-
-    $a("whUrl").value = "https://discord.com/api/webhooks/123/abcd";
-    $a("whUrl").dispatchEvent(new wa.Event("input", { bubbles: true }));
-    ok("typing enables Save", !$a("whSave").disabled, "");
-    $a("whSave").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
-    await tick();
-    const saved = (wa.__posts || []).find((p) => p.target === "/settings/notify" && p.url);
-    ok("Save posts the typed URL",
-       saved && saved.url === "https://discord.com/api/webhooks/123/abcd", JSON.stringify(saved));
-    ok("input cleared after save", $a("whUrl").value === "", "");
-    ok("save disabled again after save", $a("whSave").disabled, "");
-    ok("save logged", $a("log").textContent.includes("webhook saved"),
-       $a("log").textContent.split("\n")[0]);
-    ok("state shows the masked hint",
-       $a("whState").textContent.includes("ends …abcd"), $a("whState").textContent);
-
-    $a("whTest").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
-    await tick();
-    ok("test click posts to the test endpoint",
-       (wa.__posts || []).some((p) => p.target === "/settings/notify/test"), "");
-    ok("test result shown", $a("whState").textContent.includes("test delivered ✓"),
-       $a("whState").textContent);
-
-    $a("whClear").dispatchEvent(new wa.MouseEvent("click", { bubbles: true }));
-    await tick();
-    const cleared = (wa.__posts || []).filter((p) => p.target === "/settings/notify").pop();
-    ok("Clear posts an empty url", cleared && cleared.url === "", JSON.stringify(cleared));
-    ok("state back to not configured", $a("whState").textContent === "not configured",
-       $a("whState").textContent);
-    ok("test + clear disabled after clear",
-       $a("whTest").disabled && $a("whClear").disabled, "");
-    ok("clear logged", $a("log").textContent.includes("webhook cleared"),
-       $a("log").textContent.split("\n")[0]);
 
     // Retained-history charts: seed 1200 samples (40 min at 2 s spacing,
     // temperature == index) the way the gateway's history frame arrives.
@@ -370,7 +326,64 @@ setTimeout(() => {
     ok("close 4001 logs session expiry", $a("log").textContent.includes("session expired"),
        $a("log").textContent.split("\n")[0]);
 
-    console.log(`\n${checks - fails}/${checks} checks passed`);
-    process.exit(fails ? 1 : 0);
+    // ---- dedicated /settings page (login gateway): status, save, test, clear
+    const ws1 = build(SETTINGS_HTML, true, { status: { configured: true, hint: "…abcd" } });
+    const $s = (id) => ws1.document.getElementById(id);
+    setTimeout(async () => {
+      ok("settings page fetches webhook status",
+         (ws1.__gets || []).includes("/settings/notify"), JSON.stringify(ws1.__gets || []));
+      ok("settings state shows configured",
+         $s("whState").textContent.includes("configured"), $s("whState").textContent);
+      ok("test + clear enabled when configured",
+         !$s("whTest").disabled && !$s("whClear").disabled, "");
+      ok("save starts disabled with an empty input", $s("whSave").disabled, "");
+      ok("logout shown on the settings page", $s("logoutBtn").style.display === "", "");
+
+      $s("whUrl").value = "https://discord.com/api/webhooks/123/abcd";
+      $s("whUrl").dispatchEvent(new ws1.Event("input", { bubbles: true }));
+      ok("typing enables Save", !$s("whSave").disabled, "");
+      $s("whSave").dispatchEvent(new ws1.MouseEvent("click", { bubbles: true }));
+      await tick();
+      const saved = (ws1.__posts || []).find((p) => p.target === "/settings/notify" && p.url);
+      ok("Save posts the typed URL",
+         saved && saved.url === "https://discord.com/api/webhooks/123/abcd", JSON.stringify(saved));
+      ok("input cleared after save", $s("whUrl").value === "", "");
+      ok("save disabled again after save", $s("whSave").disabled, "");
+      ok("state shows the masked hint",
+         $s("whState").textContent.includes("ends …abcd"), $s("whState").textContent);
+
+      $s("whTest").dispatchEvent(new ws1.MouseEvent("click", { bubbles: true }));
+      await tick();
+      ok("test click posts to the test endpoint",
+         (ws1.__posts || []).some((p) => p.target === "/settings/notify/test"), "");
+      ok("test result shown", $s("whState").textContent.includes("test delivered ✓"),
+         $s("whState").textContent);
+
+      $s("whClear").dispatchEvent(new ws1.MouseEvent("click", { bubbles: true }));
+      await tick();
+      const cleared = (ws1.__posts || []).filter((p) => p.target === "/settings/notify").pop();
+      ok("Clear posts an empty url", cleared && cleared.url === "", JSON.stringify(cleared));
+      ok("state back to not configured", $s("whState").textContent === "not configured",
+         $s("whState").textContent);
+      ok("test + clear disabled after clear",
+         $s("whTest").disabled && $s("whClear").disabled, "");
+
+      // Legacy gateway: the settings page is read-only, no status fetch.
+      const ws0 = build(SETTINGS_HTML, false);
+      const $s0 = (id) => ws0.document.getElementById(id);
+      setTimeout(() => {
+        ok("legacy settings page shows the read-only note",
+           $s0("offlineNote").classList.contains("show"), $s0("offlineNote").className);
+        ok("legacy settings state says read-only",
+           $s0("whState").textContent.includes("read-only"), $s0("whState").textContent);
+        ok("legacy settings controls all disabled",
+           $s0("whSave").disabled && $s0("whTest").disabled && $s0("whClear").disabled, "");
+        ok("legacy settings page never fetches status",
+           (ws0.__gets || []).length === 0, JSON.stringify(ws0.__gets || []));
+
+        console.log(`\n${checks - fails}/${checks} checks passed`);
+        process.exit(fails ? 1 : 0);
+      }, 100);
+    }, 100);
   }, 100);
 }, 100);

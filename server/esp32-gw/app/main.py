@@ -13,7 +13,8 @@ Auth is on when GW_AUTH_PASSWORD_HASH is set in the .env next to compose.yaml;
 unset, the gateway keeps the legacy open-viewer mode that still takes GW_TOKEN
 per cmd. GW_TOKEN is never forwarded to a board.
 
-Discord webhook settings live on the page (session required to change):
+Discord webhook settings live on a dedicated page (session required to change):
+  GET  /settings             the settings page (302 -> /login without a session)
   GET  /settings/notify      {configured, hint} — hint is a masked tail only
   POST /settings/notify      {"url": "..."} set/replace, {"url": ""} clears
   POST /settings/notify/test one synchronous probe POST
@@ -43,6 +44,7 @@ from notify import AlertState, NotifyEvent, WebhookNotifier
 HERE = pathlib.Path(__file__).resolve().parent
 VIEWER_FILE = HERE / "viewer.html"
 LOGIN_FILE = HERE / "login.html"
+SETTINGS_FILE = HERE / "settings.html"
 
 BOARD_IDS = ("board1", "board2")
 B1_FIELDS = ("temperature", "humidity", "pir", "lux")
@@ -171,6 +173,13 @@ async def index(request: web.Request) -> web.Response:
     if auth.enabled and session_ok(request) is None:
         raise web.HTTPFound("/login")
     return web.FileResponse(VIEWER_FILE, headers={"Cache-Control": "no-store"})
+
+
+async def settings_page(request: web.Request) -> web.Response:
+    """The dedicated Discord webhook settings page; same session rule as /."""
+    if auth.enabled and session_ok(request) is None:
+        raise web.HTTPFound("/login")
+    return web.FileResponse(SETTINGS_FILE, headers={"Cache-Control": "no-store"})
 
 
 async def login_get(request: web.Request) -> web.Response:
@@ -511,6 +520,7 @@ async def close_notifier(app: web.Application) -> None:
 def create_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/settings", settings_page)
     app.router.add_get("/login", login_get)
     app.router.add_post("/login", login_post)
     app.router.add_post("/logout", logout_post)

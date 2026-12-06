@@ -25,7 +25,8 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 | `app/auth.py` | scrypt password check, signed `gw_sess` cookie, per-IP login throttle. Stdlib only |
 | `app/hash_password.py` | prompts twice, prints a `GW_AUTH_PASSWORD_HASH` value. Stdlib only |
 | `app/notify.py` | Discord alerts: `AlertState` (transition detection) + `WebhookNotifier` (queue, dedupe, retry, runtime `set_url`, `send_test`). Stdlib only |
-| `app/viewer.html` | single-page ops dashboard; the signed-in session is the only credential (no token box — TURBO is capability-flagged; charts keep a hoverable 30 min history (1m/5m/30m window); Discord webhook card |
+| `app/viewer.html` | single-page ops dashboard; the signed-in session is the only credential (no token box — TURBO is capability-flagged; charts keep a hoverable 30 min history (1m/5m/30m window) |
+| `app/settings.html` | dedicated Discord webhook settings page served at `/settings` (same shell + session rule; no WebSocket needed) |
 | `app/login.html` | the sign-in form served by `GET /login` |
 | `app/Dockerfile` | `python:3.12-alpine` + aiohttp, uid 1000, read-only-compatible |
 | `compose.yaml` | loopback publish, healthcheck, log caps, env from `.env` |
@@ -35,7 +36,7 @@ container publishes `127.0.0.1:8091` on the host. `8091`, not the plan's `8090`:
 | `tools/test_notify.py` | offline Discord test: fake endpoint, no aiohttp, no boards |
 | `tools/smoke.py` | same contract against an already-running gateway (local or tunnel) |
 | `tools/fake_board2.py` | bench board: hello + 1 s telemetry, applies fan cmds, acks |
-| `tools/viewer_dom_test.js` | jsdom check of the viewer's render + feature detection + webhook card |
+| `tools/viewer_dom_test.js` | jsdom check of the viewer's render + feature detection, plus the /settings page's webhook card |
 | `settings.json` | runtime settings written by the page (git-ignored, 0600; `state/settings.json` in the container) |
 
 ## Run locally
@@ -157,10 +158,10 @@ inject telemetry. Locking the boards down needs a firmware-side credential.
 The gateway owns alerting; firmware is unchanged. Alerts read Board 2's
 telemetry, so nothing changes on the boards.
 
-### Webhook settings on the page (Discord webhook card)
+### Webhook settings on the dedicated /settings page
 
-The viewer's **Discord webhook** card is the primary way to manage the URL —
-no shell, no restart:
+The sidebar's **Discord webhook** entry opens a dedicated page (`/settings`,
+same session rule as the dashboard) — no shell, no restart:
 
 | Control | What it does |
 |---|---|
@@ -176,6 +177,7 @@ HTTP surface (session required for both POSTs, `Origin` checked like login):
 
 | Request | Result |
 |---|---|
+| `GET /settings` | the settings page — `302 → /login` without a session when login is on |
 | `GET /settings/notify` | `{"configured": bool, "hint": "…abcd"}` — open read when login is off |
 | `POST /settings/notify` | `{"url": "https://discord.com/api/webhooks/<id>/<token>"}` set/replace; `{"url": ""}` clears; anything not matching that shape is a 400 |
 | `POST /settings/notify/test` | one probe POST, bypassing queue/dedupe/rate limit; `{"ok": true/false, "detail": …}` |

@@ -159,6 +159,14 @@ async def run_legacy(base: str, wsbase: str, log_path: pathlib.Path) -> None:
         else:
             bad("legacy GET /settings/notify is open and reports not configured",
                 f"status={r.status} body={body}")
+        async with session.get(f"{base}/settings") as r:
+            body = await r.text()
+            if r.status == 200 and "Discord webhook" in body and 'id="whSave"' in body:
+                ok("GET /settings serves the settings page (legacy is open too)",
+                   f"{len(body)} bytes")
+            else:
+                bad("GET /settings serves the settings page (legacy is open too)",
+                    f"status={r.status}")
         r = await session.post(f"{base}/settings/notify",
                                json={"url": SETTINGS_URL})
         if r.status == 403:
@@ -415,6 +423,20 @@ async def run_auth(base: str, wsbase: str, log_path: pathlib.Path) -> None:
                 ok("GET / with session serves the viewer page", f"{len(body)} bytes")
             else:
                 bad("GET / with session serves the viewer page", f"status={r.status}")
+
+        r = await raw.get(f"{base}/settings", allow_redirects=False)
+        if is_login_redirect(r):
+            ok("GET /settings without session -> 302 /login", f"status={r.status}")
+        else:
+            bad("GET /settings without session -> 302 /login", f"status={r.status}")
+        async with session.get(f"{base}/settings", allow_redirects=False) as r:
+            body = await r.text()
+            if r.status == 200 and "Discord webhook" in body and 'id="whSave"' in body:
+                ok("GET /settings with session serves the settings page",
+                   f"{len(body)} bytes")
+            else:
+                bad("GET /settings with session serves the settings page",
+                    f"status={r.status}")
 
         # --- discord webhook settings ---------------------------------------
         r = await raw.get(f"{base}/settings/notify")
