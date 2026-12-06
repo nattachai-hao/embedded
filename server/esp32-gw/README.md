@@ -185,6 +185,8 @@ The first telemetry frame only sets a baseline, so restarting the gateway does
 not re-announce the current fan mode. Each kind has a 10 s minimum interval
 (`DEFAULT_MIN_INTERVAL_S`), so a flapping sensor cannot spam the channel. A 5xx
 or 429 response is retried twice with backoff; a 4xx is logged and dropped.
+The POST always carries an `esp32-gw-notify` User-Agent: Discord's Cloudflare
+rejects the default `Python-urllib` signature with HTTP 403 (error 1010).
 
 Test it with no boards, no aiohttp and no tunnel — a fake Discord endpoint is
 started on an ephemeral local port:

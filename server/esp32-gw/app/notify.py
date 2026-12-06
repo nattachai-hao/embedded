@@ -204,7 +204,10 @@ class WebhookNotifier:
         request = urllib.request.Request(
             self.url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            # Discord's Cloudflare bans the default "Python-urllib" UA (error
+            # 1010); any non-default UA passes, so identify the service.
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "esp32-gw-notify/1.0"},
             method="POST",
         )
         try:

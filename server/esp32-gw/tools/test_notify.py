@@ -65,6 +65,7 @@ class FakeDiscord:
 
     def __init__(self, statuses: list[int] | None = None) -> None:
         self.requests: list[str] = []          # every POST body, in order
+        self.user_agents: list[str] = []       # every POST User-Agent, in order
         self.posts: list[str] = []             # bodies accepted with 2xx
         self.statuses = list(statuses or [])
         outer = self
@@ -74,6 +75,7 @@ class FakeDiscord:
                 length = int(self.headers.get("Content-Length", 0))
                 raw = self.rfile.read(length).decode("utf-8", "replace")
                 outer.requests.append(raw)
+                outer.user_agents.append(self.headers.get("User-Agent", ""))
                 status = outer.statuses.pop(0) if outer.statuses else 200
                 if 200 <= status < 300:
                     try:
@@ -233,6 +235,13 @@ def main() -> int:
               f"enabled={off.enabled} emitted={emitted} "
               f"requests={len(discord.requests) - requests_before}")
         off.close()
+
+        # --- the UA survives: Discord bans the default Python-urllib one ---
+        check("every POST carries a non-default User-Agent",
+              discord.user_agents
+              and all(ua and "python-urllib" not in ua.lower()
+                      for ua in discord.user_agents),
+              f"{len(discord.user_agents)} POSTs, UAs={sorted(set(discord.user_agents))}")
 
     # --- a 500 is retried ---------------------------------------------------
     with FakeDiscord(statuses=[500, 200]) as flaky:
