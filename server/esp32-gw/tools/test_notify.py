@@ -243,6 +243,28 @@ def main() -> int:
                       for ua in discord.user_agents),
               f"{len(discord.user_agents)} POSTs, UAs={sorted(set(discord.user_agents))}")
 
+    # --- motion flap is one episode, re-armed only after real quiet ---------
+    with FakeDiscord() as flap:
+        fstate = AlertState(motion_rearm_s=0.05)
+        fnotifier = WebhookNotifier(flap.url, min_interval_s=0)
+        # 0-blips between pir=1 frames are the same person still moving
+        n_flap = 0
+        for pir in (1, 0, 1, 0, 1, 1, 0, 1):
+            n_flap += apply(fstate, fnotifier, {"board1Online": True, "pir": pir})
+        wait_until(lambda: len(flap.posts) >= 1)
+        check("motion flap within the rearm window posts once",
+              n_flap == 1 and flap.posts == ["Motion detected (Board 1 PIR)"],
+              f"{n_flap} events, posts={flap.posts}")
+        n2 = apply(fstate, fnotifier, {"board1Online": True, "pir": 0})
+        time.sleep(0.08)  # quiet for >= rearm window (frames every ~0.5 s in prod)
+        n2b = apply(fstate, fnotifier, {"board1Online": True, "pir": 0})
+        n3 = apply(fstate, fnotifier, {"board1Online": True, "pir": 1})
+        wait_until(lambda: len(flap.posts) == 2)
+        check("motion re-announces after the quiet window",
+              n2 == 0 and n2b == 0 and n3 == 1,
+              f"quiet={n2} close={n2b} rearm={n3} posts={flap.posts}")
+        fnotifier.close()
+
     # --- a 500 is retried ---------------------------------------------------
     with FakeDiscord(statuses=[500, 200]) as flaky:
         retrying = WebhookNotifier(

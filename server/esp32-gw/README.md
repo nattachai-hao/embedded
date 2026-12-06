@@ -173,7 +173,7 @@ on the boards):
 
 | Trigger | Message |
 |---|---|
-| `pir` goes 0 → 1 | `Motion detected (Board 1 PIR)` |
+| `pir` goes 0 → 1 (one post per motion episode; the episode re-arms only after the PIR has been quiet for 30 s) | `Motion detected (Board 1 PIR)` |
 | `fanMode` changes | `Fan mode: manual` |
 | `fanPercent` crosses 0 (up or down) | `Fan on (65%)` / `Fan off` |
 | `aiDecision` changes | `AI decision: on` |

@@ -24,6 +24,10 @@ log = logging.getLogger("esp32-gw.notify")
 
 # One alert per kind per window; stops a flapping sensor from spamming Discord.
 DEFAULT_MIN_INTERVAL_S = 10.0
+# PIR quiet time that ends a motion episode: brief 0-blips between pir=1
+# frames are the same person still walking, not new motion (screenshot
+# showed ~20 "Motion detected" posts for one walk-past).
+MOTION_REARM_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -37,14 +41,20 @@ class NotifyEvent:
 class AlertState:
     """Sole owner of last-seen telemetry values; detection does no I/O.
 
-    The first payload only sets the baseline: a gateway restart must not
-    announce the fan mode the system already had. Motion is the exception —
-    pir==1 is a momentary fact, not a level worth comparing on boot.
+    The first payload only sets a baseline for levels: a gateway restart must
+    not announce the fan mode the system already had. Motion is different:
+    pir==1 is a momentary fact announced even on the first frame, but one
+    episode announces once — a motion sensor emits brief 0-blips while the
+    person is still moving, and without episode tracking every blip re-arms
+    the 10 s dedupe and the channel fills with "Motion detected".
     """
 
-    def __init__(self) -> None:
+    def __init__(self, motion_rearm_s: float = MOTION_REARM_S) -> None:
         self._prev: dict[str, object] = {}
         self._fw: dict[str, str] = {}
+        self._motion_rearm_s = motion_rearm_s
+        self._motion_open = False
+        self._pir_quiet_since: float | None = None
 
     def update(self, payload: dict) -> list[NotifyEvent]:
         events: list[NotifyEvent] = []
@@ -54,9 +64,19 @@ class AlertState:
         # telemetry; board1Online says whether those values are still fresh.
         board1_online = payload.get("board1Online")
         pir = payload.get("pir")
-        if pir == 1 and self._prev.get("pir") != 1 and board1_online is not False:
-            events.append(NotifyEvent(
-                "motion", "Motion detected (Board 1 PIR)", "motion", now))
+        if pir == 1 and board1_online is not False:
+            self._pir_quiet_since = None  # sensor is not quiet while pir==1
+            if not self._motion_open:
+                self._motion_open = True
+                events.append(NotifyEvent(
+                    "motion", "Motion detected (Board 1 PIR)", "motion", now))
+        elif pir == 0:
+            if self._pir_quiet_since is not None and self._motion_open \
+                    and now - self._pir_quiet_since >= self._motion_rearm_s:
+                self._motion_open = False
+                self._pir_quiet_since = None
+            if self._pir_quiet_since is None:
+                self._pir_quiet_since = now
 
         if board1_online is False and self._prev.get("board1Online") is True:
             events.append(NotifyEvent(
